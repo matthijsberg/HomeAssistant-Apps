@@ -4,6 +4,29 @@ All notable changes to the Hermes Agent Home Assistant add-on are documented her
 
 The format follows the spirit of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions match the add-on `version` in `config.yaml`.
 
+## [2.9.0] - 2026-11-29
+
+## What’s changed
+
+## 🚀 New features
+
+- 🚀 Added `dashboard_ui` configuration switch (`classic` / `webapp`) to toggle between the classic Web Dashboard and the new Hermes Desktop-in-a-browser Webapp (Hermes v0.23.0+), including automatic Webapp build (`prepare_webapp_renderer`), authenticated Home Assistant Ingress iframe CSP/sessionStorage bridging, and safe automatic fallback to `classic` if the Webapp bundle is unavailable
+- 🚀 Persisted Hermes Desktop backend login state in `<HERMES_HOME>/.ha-desktop-auth.json` (`0600`, atomic write, no plaintext) so Hermes Desktop sessions survive add-on restarts (upstream `v1.3.13`)
+- 🚀 Added native `pnpm`-workspace dashboard frontend builds (`prepare_launch_dependencies` + `build_source_web`) for Hermes v0.23.1+ with legacy Vite fallback (upstream `v1.3.11` / `v1.3.12`)
+- 🚀 Enabled `auto_update` to cleanly apply upstream Hermes updates when only the add-on's byte-verified dashboard patches are modified locally, while safely holding user edits (upstream `v1.3.12` / `v1.3.14`)
+
+## 🛡️ Security
+
+- 🛡️ Hardened non-admin (`role=user`) dashboard access guards in `dashboard-launcher.py` for new Hermes v0.23.x privileged routes: `/api/host-terminal`, `/api/webapp-access`, `/api/webapp/window-ticket`, `/webapp`, `/api/local-models`, `/api/gateway-connections`, `/api/desktop-plugins`, `/api/actions`, `/api/gateway/migrate`, and `/api/webapp/socket-ticket` (restricting non-admin socket tickets strictly to `socket=gateway`)
+- 🛡️ Added slash-collapse path normalization in `user_may_access()` to prevent repeated-slash prefix bypasses
+- 🛡️ Removed retired `agent-browser@0.26.0` global npm install from `Dockerfile` (replaced upstream by managed Chromium in Hermes v0.23.0)
+
+## 🧰 Maintenance
+
+- 🧰 Excluded `.hermes/tools` and `.hermes/installs` from Home Assistant add-on backups (`backup_exclude`), saving ~2.8 GB of re-downloadable `hermes pm` runtimes per backup
+- 🧰 Added `ruamel.yaml` fallback in `source-channel.py`, `emit_token_maps` dashboard availability guard in `nginx-render.sh`, and bounded 30-attempt dashboard readiness wait with `render_landing_page()` refresh in `run.sh` (upstream `v1.3.11` / `v1.3.12`)
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_4953010677`, Verdict: CLEAN]
+
 ## [2.8.2] - 2026-11-29
 
 ## What’s changed

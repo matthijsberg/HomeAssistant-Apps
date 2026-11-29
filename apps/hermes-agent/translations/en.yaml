@@ -27,6 +27,12 @@ configuration:
     description: >-
       ⚠️ Enable web dashboard on direct HTTP/HTTPS ports (configured under Network below).
       Set an access password to secure these ports.
+  dashboard_ui:
+    name: Dashboard UI Version
+    description: >-
+      Choose between the classic Web Dashboard ("classic") and the new Hermes Desktop-in-a-browser
+      Webapp ("webapp", requires Hermes v0.23.0+). Falls back to classic automatically if the
+      Webapp bundle is unavailable.
   enable_terminal:
     name: Enable Web Terminal
     description: >-

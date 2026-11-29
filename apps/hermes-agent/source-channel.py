@@ -6,19 +6,46 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+try:
+    from ruamel.yaml import YAML as RuamelYAML, YAMLError as RuamelYAMLError
+except ImportError:
+    RuamelYAML = None
+    RuamelYAMLError = None
+
+YAML_ERRORS = tuple(
+    err for err in (getattr(yaml, "YAMLError", None), RuamelYAMLError) if err is not None
+) or (ValueError,)
 
 OFFICIAL = "https://github.com/NousResearch/hermes-agent.git"
 TAG = re.compile(r"v(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+DASHBOARD_PATCH_PATHS = (
+    "web/vite.config.ts",
+    "hermes_cli/dashboard_auth/prefix.py",
+)
 
 
 def git(source, *args):
     return subprocess.run(["git", *args], cwd=source, capture_output=True,
                           text=True, check=True, timeout=90).stdout.strip()
+
+
+def load_yaml_file(path: Path):
+    text = path.read_text(encoding="utf-8")
+    if yaml is not None:
+        return yaml.safe_load(text)
+    if RuamelYAML is not None:
+        return RuamelYAML(typ="safe").load(text)
+    raise ValueError("No YAML parser available to read Hermes config.yaml")
 
 
 def choice(source, homes):
@@ -28,7 +55,7 @@ def choice(source, homes):
         config = Path(home) / "config.yaml"
         if not config.is_file():
             continue
-        data = yaml.safe_load(config.read_text(encoding="utf-8"))
+        data = load_yaml_file(config)
         if not isinstance(data, dict):
             continue
         update = data.get("update")
@@ -121,8 +148,74 @@ def hold_update(source, exc):
           file=sys.stderr)
 
 
+def hold_local_changes(source):
+    """Pause auto-update when tracked source files have local edits."""
+    status = git(source, "status", "--porcelain", "--untracked-files=no")
+    if not status:
+        return False
+    print(f"[run] WARNING: source update held because {source} has local changes "
+          "(commit or revert them to resume auto_update)", file=sys.stderr)
+    return True
+
+
+def reject_unmerged(source):
+    """Return True when the index has unmerged entries."""
+    return bool(git(source, "ls-files", "--unmerged"))
+
+
+def restore_dashboard_patches(source):
+    """Restore tracked files that differ solely by the add-on's dashboard patches.
+
+    run.sh reapplies dashboard-patches.py on every start, so a checkout whose only
+    local changes match what the patcher produces on HEAD can safely revert those
+    files before updating. Any other modification (including user edits in the
+    same files) is left untouched for hold_local_changes() to pause the update.
+    """
+    status = git(source, "status", "--porcelain", "--untracked-files=no")
+    if not status or reject_unmerged(source):
+        return False
+    # Check both worktree and index: a staged edit is not a patcher product.
+    if git(source, "diff", "--cached", "--name-only"):
+        return False
+    changed = [line for line in git(source, "diff", "--name-only").splitlines() if line]
+    if not changed or not set(changed).issubset(DASHBOARD_PATCH_PATHS):
+        return False
+    patcher = Path("/usr/local/lib/hermes-dashboard-patches.py")
+    if not patcher.is_file():
+        patcher = Path(__file__).resolve().with_name("dashboard-patches.py")
+    if not patcher.is_file():
+        return False
+    with tempfile.TemporaryDirectory(prefix="hermes-patch-check.") as tmp:
+        stage = Path(tmp)
+        for rel in changed:
+            dest = stage / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            # Materialize clean HEAD copies so patcher output is compared byte-for-byte.
+            proc = subprocess.run(
+                ["git", "show", f"HEAD:{rel}"], cwd=source, check=True,
+                capture_output=True, timeout=90,
+            )
+            dest.write_bytes(proc.stdout)
+        subprocess.run(
+            [sys.executable, "-B", str(patcher), str(stage), str(stage / ".patch-status")],
+            check=True, capture_output=True, text=True, timeout=90,
+        )
+        for rel in changed:
+            if (source / rel).read_bytes() != (stage / rel).read_bytes():
+                return False
+    git(source, "checkout", "--", *changed)
+    return True
+
+
 def update(source, homes):
     channel, explicit = choice(source, homes)
+    if reject_unmerged(source):
+        print(f"[run] WARNING: source update held because {source} has unresolved merge conflicts",
+              file=sys.stderr)
+        return
+    restore_dashboard_patches(source)
+    if hold_local_changes(source):
+        return
     try:
         target = native_target(channel, ["git"], source, forward_only=not explicit)
     except ImportError:
@@ -171,7 +264,6 @@ def update(source, homes):
             if subprocess.run(["git", "merge-base", "--is-ancestor", head, target.commit],
                               cwd=source, check=False).returncode != 0:
                 raise ValueError("Cannot prove a forward-only stable update; source unchanged")
-        # Git refuses a checkout that would overwrite local source edits.
         if subprocess.run(["git", "merge-base", "--is-ancestor", head, target.commit],
                           cwd=source, check=False).returncode == 0:
             git(source, "merge", "--ff-only", target.commit)
@@ -185,6 +277,13 @@ def update(source, homes):
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
             hold_update(source, exc)
             return
+        head = git(source, "rev-parse", "HEAD")
+        fetch_head = git(source, "rev-parse", "FETCH_HEAD")
+        if head == fetch_head:
+            return
+        if subprocess.run(["git", "merge-base", "--is-ancestor", head, fetch_head],
+                          cwd=source, check=False).returncode != 0:
+            raise ValueError(f"Cannot fast-forward {target.branch}; source unchanged")
         git(source, "merge", "--ff-only", "FETCH_HEAD")
     else:
         raise ValueError("Native source target has no commit or branch")
@@ -204,7 +303,7 @@ def main():
             print(f"{ref}\t{sha}")
         else:
             update(args.source, args.home)
-    except (OSError, ValueError, subprocess.SubprocessError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, *YAML_ERRORS) as exc:
         print(f"[run] FATAL: source channel: {exc}", file=sys.stderr)
         return 1
     return 0

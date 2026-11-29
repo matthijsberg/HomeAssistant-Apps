@@ -34,6 +34,7 @@ says nothing about which upstream fixes are present.
 | 2.2.0 | partial hand-port of v1.3.1/v1.3.2 | `api-server.sh` credential validation, `backup_exclude`, `hermes-gateway` symlink, owned `.env` keys. Gateway supervisor stack **not** ported. |
 | 2.4.0 | full port of **v1.3.1 → v1.3.4** (`d6de622`) | Gateway supervisor/launcher/logger, `.python-version` pin + venv rebuild, `gateway.standalone` for named profiles, credential-rule translations. |
 | 2.8.0 | port of **v1.3.5 → v1.3.9** (`64cdcb5`) | Launchers taken verbatim from v1.3.10 (gateway, desktop, dashboard + fork access guard), `source-channel.py`, `/health/detailed`. Not ported: v1.3.10 persistent-home probe (fork probe differs); v1.3.9 Go retry (fork pins newer Go with checksums). |
+| 2.9.0 | port of **v1.3.11 → v1.3.14** (`e3c10d2`) | `pnpm`-workspace native dashboard build (`v1.3.11`/`v1.3.12`), `ruamel.yaml` fallback & dirty-worktree guards in `source-channel.py` (`v1.3.12`/`v1.3.14`), persistent Desktop auth state `.ha-desktop-auth.json` (`v1.3.13`), `render_landing_page()` + `emit_token_maps` guard (`v1.3.11`). Fork additions: `dashboard_ui: classic|webapp` switch + Ingress iframe CSP/sessionStorage bridge for Hermes v0.23.0+ Webapp, non-admin route hardening for v0.23.x endpoints, `.hermes/tools` & `.hermes/installs` backup excludes, removal of obsolete `agent-browser`. |
 
 Upstream `docs/verification/` smoke records and `tests/` are **not** vendored; they
 assume upstream's `run.sh` layout. See [testing gap](#known-divergences).

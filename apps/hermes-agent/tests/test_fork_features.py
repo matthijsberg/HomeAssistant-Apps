@@ -525,3 +525,161 @@ def test_ha_user_sync_standalone_idempotent_and_fail_closed(tmp_path):
     )
     assert res_ok.returncode == 0, res_ok.stderr
     assert res_ok.stdout.strip().splitlines()[-1] == "RESULT=1|.hermes/profiles/alice"
+
+
+# ── Hermes v0.23.x security, Webapp UI switch & upstream v1.3.11–v1.3.14 (2.9.0) ─
+@pytest.mark.parametrize("method,path,query,allowed", [
+    ("GET", "/api/host-terminal", b"", False),
+    ("GET", "/api/host-terminal/ws", b"", False),
+    ("GET", "//api//host-terminal", b"", False),
+    ("POST", "/api/webapp-access/enable", b"", False),
+    ("GET", "/api/webapp-access", b"", False),
+    ("POST", "/api/webapp/window-ticket", b"", False),
+    ("GET", "/webapp", b"", False),
+    ("GET", "/webapp/launch", b"", False),
+    ("POST", "/api/local-models/download", b"", False),
+    ("POST", "/api/gateway-connections", b"", False),
+    ("POST", "/api/desktop-plugins/reconcile", b"", False),
+    ("POST", "/api/actions/run", b"", False),
+    ("POST", "/api/gateway/migrate", b"", False),
+    ("POST", "/api/webapp/socket-ticket", b"socket=host-terminal", False),
+    ("POST", "/api/webapp/socket-ticket", b"", False),
+    ("POST", "/api/webapp/socket-ticket", b"socket=gateway", True),
+])
+def test_non_admin_dashboard_policy_v023_routes(method, path, query, allowed):
+    assert dashboard_launcher.user_may_access(method, path, "charlotte", query) is allowed
+
+
+def test_configure_dashboard_ui_classic_webapp_and_fallback(tmp_path):
+    from types import SimpleNamespace
+
+    app = SimpleNamespace(state=SimpleNamespace())
+    assert dashboard_launcher.configure_dashboard_ui(app, "classic", tmp_path) == "classic"
+    assert not hasattr(app.state, "ui_surface")
+
+    # Missing dist-webapp falls back safely to classic.
+    assert dashboard_launcher.configure_dashboard_ui(app, "webapp", tmp_path) == "classic"
+    assert not hasattr(app.state, "ui_surface")
+
+    # Present dist-webapp activates the new Hermes Webapp surface.
+    dist = tmp_path / "apps" / "desktop" / "dist-webapp"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("<html><head></head><body>ok</body></html>")
+    assert dashboard_launcher.configure_dashboard_ui(app, "webapp", tmp_path) == "webapp"
+    assert app.state.web_dist == dist
+    assert app.state.ui_surface == "webapp"
+
+
+def test_webapp_ingress_html_bridge_rewrites_csp_and_seeds_session():
+    import asyncio
+    import base64
+    import hashlib
+    import re
+
+    token = "tok-webapp-secret-123"
+    csp = "default-src 'self'; script-src 'self' 'sha256-existing'; frame-ancestors 'none'"
+    html = b"<!doctype html><html><head><title>Hermes</title></head><body>app</body></html>"
+
+    async def fake_app(scope, receive, send):
+        await send({
+            "type": "http.response.start",
+            "status": 200,
+            "headers": [
+                (b"content-type", b"text/html; charset=utf-8"),
+                (b"content-security-policy", csp.encode("latin1")),
+                (b"content-length", str(len(html)).encode("ascii")),
+            ],
+        })
+        await send({"type": "http.response.body", "body": html, "more_body": False})
+
+    mw = dashboard_launcher.AddonAccessMiddleware(
+        fake_app, secret="proxy-sec", own_profile="charlotte", webapp_session_token=token
+    )
+    sent = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "query_string": b"",
+        "headers": [(b"x-hermes-proxy-secret", b"proxy-sec"), (b"x-hermes-role", b"user")],
+    }
+    asyncio.run(mw(scope, lambda: None, send))
+
+    start = sent[0]
+    body = sent[1]["body"]
+    headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in start["headers"]}
+    assert "frame-ancestors 'self'" in headers["content-security-policy"]
+    assert "frame-ancestors 'none'" not in headers["content-security-policy"]
+    assert int(headers["content-length"]) == len(body)
+
+    body_text = body.decode("utf-8")
+    assert "hermes.webapp.session.v1:" in body_text
+    assert token in body_text
+    script_match = re.search(r"<script>(.*?)</script></head>", body_text)
+    assert script_match is not None
+    expected_sha = base64.b64encode(hashlib.sha256(script_match.group(1).encode()).digest()).decode()
+    assert f"'sha256-{expected_sha}'" in headers["content-security-policy"]
+
+
+def test_desktop_backend_persists_auth_state_and_rotates_on_password_change(tmp_path):
+    from types import SimpleNamespace
+
+    desktop_mod = _load("desktop_backend_launcher_mod", "desktop-backend-launcher.py")
+    basic = SimpleNamespace(
+        hash_password=lambda pw: f"hashed:{pw}",
+        _verify_password=lambda pw, h: h == f"hashed:{pw}",
+    )
+    state_file = tmp_path / ".ha-desktop-auth.json"
+    h1, s1 = desktop_mod._auth_state(state_file, "pw-one", basic)
+    assert (state_file.stat().st_mode & 0o777) == 0o600
+    h2, s2 = desktop_mod._auth_state(state_file, "pw-one", basic)
+    assert (h1, s1) == (h2, s2)
+    h3, s3 = desktop_mod._auth_state(state_file, "pw-two", basic)
+    assert h3 == "hashed:pw-two" and s3 != s1
+
+
+def test_source_channel_restores_dashboard_patches_and_holds_user_edits(tmp_path):
+    sc = _load("source_channel_mod", "source-channel.py")
+    repo = tmp_path / "src"
+    (repo / "web").mkdir(parents=True)
+    vite = repo / "web" / "vite.config.ts"
+    vite.write_text("export default defineConfig({\n  plugins: [react()],\n})\n")
+    for cmd in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "test@example.com"],
+        ["git", "config", "user.name", "Test"],
+        ["git", "add", "."],
+        ["git", "commit", "-q", "-m", "init"],
+    ):
+        subprocess.run(cmd, cwd=repo, check=True)
+
+    # Apply the add-on's own dashboard patch — restore_dashboard_patches must revert it.
+    status_file = tmp_path / "patch.status"
+    subprocess.run(
+        [sys.executable, str(ADDON / "dashboard-patches.py"), str(repo), str(status_file)],
+        check=True,
+    )
+    assert sc.git(repo, "diff", "--name-only") == "web/vite.config.ts"
+    assert sc.restore_dashboard_patches(repo) is True
+    assert sc.git(repo, "status", "--porcelain") == ""
+
+    # User edit in the same file must NOT be reverted; hold_local_changes must pause update.
+    vite.write_text(vite.read_text() + "// user edit\n")
+    assert sc.restore_dashboard_patches(repo) is False
+    assert sc.hold_local_changes(repo) is True
+
+
+def test_manifest_290_dashboard_ui_and_backup_excludes():
+    import yaml
+
+    manifest = yaml.safe_load((ADDON / "config.yaml").read_text())
+    translations = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text())
+    assert manifest["options"]["dashboard_ui"] == "classic"
+    assert manifest["schema"]["dashboard_ui"] == "list(classic|webapp)?"
+    assert "dashboard_ui" in translations["configuration"]
+    assert {".hermes/tools", ".hermes/installs"} <= set(manifest["backup_exclude"])
+    assert "agent-browser" not in (ADDON / "Dockerfile").read_text()

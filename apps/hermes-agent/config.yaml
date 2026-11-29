@@ -1,5 +1,5 @@
 name: Hermes Agent
-version: "2.8.2"
+version: "2.9.0"
 slug: hermes_agent
 description: "The self-improving AI agent by Nous Research with multi-user HA auto-sync, smart profile routing, HA MCP tools, and status sensors. Built on top of the original App by Wolfram Ravenwolf."
 url: "https://github.com/matthijsberg/HomeAssistant-Apps/tree/main/apps/hermes-agent"
@@ -32,6 +32,8 @@ backup_exclude:
   - .npm
   - .hermes/cache
   - .hermes/profiles/*/cache
+  - .hermes/tools
+  - .hermes/installs
   - .coding-agents/.local/bin
   - .coding-agents/.local/share/claude
   - .coding-agents/.cache
@@ -65,6 +67,7 @@ options:
   profiles_base: ".hermes/profiles"
   profile_env_vars: []
   enable_dashboard: false
+  dashboard_ui: "classic"
   enable_terminal: false
   enable_api: false
   enable_desktop_backend: false
@@ -101,6 +104,7 @@ schema:
       name: "match(^[A-Z_][A-Z0-9_]{0,254}$)"
       value: "str"
   enable_dashboard: "bool"
+  dashboard_ui: "list(classic|webapp)?"
   enable_terminal: "bool"
   enable_api: "bool"
   enable_desktop_backend: "bool"

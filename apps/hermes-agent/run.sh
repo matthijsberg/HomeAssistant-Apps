@@ -151,6 +151,15 @@ GATEWAY_LOGGER=$(find_addon_helper /usr/local/lib/hermes-gateway-logger.py gatew
 USE_HA_SSL_CERT=$(opt_bool use_ha_ssl_cert)
 HA_SSL_CERTFILE=$(opt ha_ssl_certfile); HA_SSL_CERTFILE="${HA_SSL_CERTFILE:-fullchain.pem}"
 HA_SSL_KEYFILE=$(opt ha_ssl_keyfile); HA_SSL_KEYFILE="${HA_SSL_KEYFILE:-privkey.pem}"
+DASHBOARD_UI=$(opt dashboard_ui); DASHBOARD_UI="${DASHBOARD_UI:-classic}"
+case "$DASHBOARD_UI" in
+    classic|webapp) ;;
+    *)
+        log "warning" "[run] Unknown dashboard_ui '$DASHBOARD_UI'; defaulting to classic"
+        DASHBOARD_UI="classic"
+        ;;
+esac
+export DASHBOARD_UI
 ENABLE_PERIODIC_BACKUPS=$(jq -r 'if has("enable_periodic_backups") then .enable_periodic_backups else true end' "$OPTIONS_FILE" 2>/dev/null || echo true)
 PERIODIC_BACKUP_INTERVAL_HOURS=$(jq -r 'if has("periodic_backup_interval_hours") then (.periodic_backup_interval_hours // 24) else 24 end' "$OPTIONS_FILE" 2>/dev/null || echo 24)
 PERIODIC_BACKUP_KEEP_COUNT=$(jq -r 'if has("periodic_backup_keep_count") then (.periodic_backup_keep_count // 7) else 7 end' "$OPTIONS_FILE" 2>/dev/null || echo 7)
@@ -592,15 +601,85 @@ install_hermes_core() {
         log "[run] Install up to date (marker and Python runtime match)"
     fi
 
-    # Link image-installed npm packages into project node_modules
-    if [ ! -e "$SRC_DIR/node_modules/agent-browser" ]; then
+    # Clean up dangling symlink if agent-browser was retired from the image
+    if [ -L "$SRC_DIR/node_modules/agent-browser" ] && [ ! -e "$SRC_DIR/node_modules/agent-browser" ]; then
+        rm -f "$SRC_DIR/node_modules/agent-browser"
+    elif [ -d /usr/lib/node_modules/agent-browser ] && [ ! -e "$SRC_DIR/node_modules/agent-browser" ]; then
         mkdir -p "$SRC_DIR/node_modules"
         ln -snf /usr/lib/node_modules/agent-browser "$SRC_DIR/node_modules/agent-browser"
-        (cd "$SRC_DIR" && npm audit fix --silent 2>/dev/null || true)
         log "[run] Linked agent-browser into project"
     fi
 
     # Build dashboard web frontend (single build, shared by every profile)
+    resolve_dashboard_build_path() {
+        local build_path="$PATH" node_bin=""
+        if [ -x "$VENV_DIR/bin/python" ]; then
+            node_bin=$(
+                cd "$SRC_DIR" && "$VENV_DIR/bin/python" -B -c '
+try:
+    from hermes_cli.pm.runtime import find_executable
+except Exception:
+    raise SystemExit(0)
+path = find_executable("node", auto_install=False)
+if path:
+    print(path.parent)
+' 2>/dev/null || true
+            )
+        fi
+        if [ -n "$node_bin" ] && [ -d "$node_bin" ]; then
+            build_path="$node_bin:$build_path"
+        fi
+        printf '%s\n' "$build_path"
+    }
+
+    build_dashboard_frontend() {
+        local build_path
+        build_path="$(resolve_dashboard_build_path)"
+        if [ -f "$SRC_DIR/pnpm-workspace.yaml" ]; then
+            if (
+                cd "$SRC_DIR" && PATH="$build_path" "$VENV_DIR/bin/python" -B -c '
+from pathlib import Path
+from hermes_cli.pm.runtime import prepare_launch_dependencies
+from hermes_cli.source_build import build_source_web
+
+root = Path.cwd()
+prepare_launch_dependencies(root)
+build_source_web(root)
+' 2>&1 | tail -10
+            ); then
+                return 0
+            fi
+            return 1
+        fi
+        if [ -f "$SRC_DIR/scripts/build/web.mjs" ]; then
+            (
+                cd "$SRC_DIR" && PATH="$build_path" npm --prefix web install --silent 2>&1 | tail -5 \
+                    && PATH="$build_path" node scripts/build/web.mjs 2>&1 | tail -5
+            )
+            return $?
+        fi
+        (
+            cd "$SRC_DIR/web" && PATH="$build_path" npm install --silent 2>&1 | tail -3 \
+                && PATH="$build_path" npx vite build --outDir ../hermes_cli/web_dist --emptyOutDir 2>&1 | tail -3
+        )
+    }
+
+    build_webapp_frontend() {
+        local build_path
+        build_path="$(resolve_dashboard_build_path)"
+        (
+            cd "$SRC_DIR" && PATH="$build_path" "$VENV_DIR/bin/python" -B -c '
+from pathlib import Path
+from hermes_cli.pm.runtime import prepare_launch_dependencies
+from hermes_cli.webapp import prepare_webapp_renderer
+
+root = Path.cwd()
+prepare_launch_dependencies(root)
+prepare_webapp_renderer(root, explicit=True)
+' 2>&1 | tail -10
+        )
+    }
+
     if [ -f "$SRC_DIR/web/package.json" ]; then
         local rebuild="false"
         local status_file
@@ -620,10 +699,21 @@ install_hermes_core() {
 
         if [ "$rebuild" = "true" ] || [ ! -d "$SRC_DIR/hermes_cli/web_dist/assets" ]; then
             log "[run] Building dashboard frontend..."
-            if (cd "$SRC_DIR/web" && npm install --silent 2>&1 | tail -3 && npx vite build --outDir ../hermes_cli/web_dist --emptyOutDir 2>&1 | tail -3); then
+            if build_dashboard_frontend; then
                 log "[run] Dashboard frontend built"
             else
                 log "[run] Warning: dashboard frontend build failed (dashboard will not be available)"
+            fi
+        fi
+    fi
+
+    if [ "$DASHBOARD_UI" = "webapp" ] && [ -f "$SRC_DIR/apps/desktop/scripts/build-webapp.mjs" ]; then
+        if [ ! -f "$SRC_DIR/apps/desktop/dist-webapp/index.html" ]; then
+            log "[run] Building new Hermes Webapp frontend (dashboard_ui=webapp)..."
+            if build_webapp_frontend; then
+                log "[run] New Hermes Webapp frontend built"
+            else
+                log "warning" "[run] New Hermes Webapp build failed — will fall back to classic dashboard"
             fi
         fi
     fi
@@ -992,15 +1082,6 @@ render_nginx_config
 
 # Render landing page
 ADDON_SLUG=$(hostname | tr '-' '_')
-SHOW_TERMINAL="false"
-[ "$ENABLE_TERMINAL" = "true" ] && SHOW_TERMINAL="true"
-SHOW_DASHBOARD="$DASHBOARD_AVAILABLE"
-SHOW_DASHBOARD_PORTS="false"
-if [ "$ENABLE_DASHBOARD" = "true" ] && [ "$DASHBOARD_AVAILABLE" = "true" ]; then
-    SHOW_DASHBOARD_PORTS="true"
-fi
-SHOW_API="false"
-[ "$ENABLE_API" = "true" ] && SHOW_API="true"
 
 # Build profiles JSON for the landing page renderer
 build_profiles_json() {
@@ -1017,19 +1098,31 @@ build_profiles_json() {
     printf ']'
 }
 PROFILES_JSON="$(build_profiles_json)"
-
-cp /var/www/landing.html.tpl /var/www/landing.html
-# PROFILES_JSON contains JSON; use a different delimiter so braces don't collide
+# PROFILES_JSON contains JSON; escape sed replacement metacharacters once
 PROFILES_JSON_ESC=$(printf '%s' "$PROFILES_JSON" | sed 's|[\\/&]|\\&|g')
-sed -i \
-    -e "s|%%HERMES_VERSION%%|${HERMES_VERSION}|g" \
-    -e "s|%%ADDON_SLUG%%|${ADDON_SLUG}|g" \
-    -e "s|%%SHOW_TERMINAL%%|${SHOW_TERMINAL}|g" \
-    -e "s|%%SHOW_DASHBOARD%%|${SHOW_DASHBOARD}|g" \
-    -e "s|%%SHOW_DASHBOARD_PORTS%%|${SHOW_DASHBOARD_PORTS}|g" \
-    -e "s|%%SHOW_API%%|${SHOW_API}|g" \
-    -e "s|%%PROFILES_JSON%%|${PROFILES_JSON_ESC}|g" \
-    /var/www/landing.html
+
+render_landing_page() {
+    local show_terminal="false" show_dashboard="$DASHBOARD_AVAILABLE"
+    local show_dashboard_ports="false" show_api="false"
+    [ "$ENABLE_TERMINAL" = "true" ] && show_terminal="true"
+    if [ "$ENABLE_DASHBOARD" = "true" ] && [ "$DASHBOARD_AVAILABLE" = "true" ]; then
+        show_dashboard_ports="true"
+    fi
+    [ "$ENABLE_API" = "true" ] && show_api="true"
+
+    cp /var/www/landing.html.tpl /var/www/landing.html
+    sed -i \
+        -e "s|%%HERMES_VERSION%%|${HERMES_VERSION}|g" \
+        -e "s|%%ADDON_SLUG%%|${ADDON_SLUG}|g" \
+        -e "s|%%SHOW_TERMINAL%%|${show_terminal}|g" \
+        -e "s|%%SHOW_DASHBOARD%%|${show_dashboard}|g" \
+        -e "s|%%SHOW_DASHBOARD_PORTS%%|${show_dashboard_ports}|g" \
+        -e "s|%%SHOW_API%%|${show_api}|g" \
+        -e "s|%%PROFILES_JSON%%|${PROFILES_JSON_ESC}|g" \
+        /var/www/landing.html
+}
+
+render_landing_page
 
 log "[run] Nginx configured (ingress: $INGRESS_PORT, HTTP: $HTTP_PORT, HTTPS: $HTTPS_PORT)"
 
@@ -1231,7 +1324,7 @@ start_dashboard_for_profile() {
     local hermes_profile="default"
     [ "$i" -gt 0 ] && hermes_profile="$(basename "$home")"
 
-    log "[run] [$name] Starting dashboard (port: $port)..."
+    log "[run] [$name] Starting dashboard (port: $port, ui: $DASHBOARD_UI)..."
     kill_port "$port"
     (
         cd "$home" || exit 1
@@ -1242,6 +1335,8 @@ start_dashboard_for_profile() {
             HERMES_DASHBOARD_SESSION_TOKEN="${DASHBOARD_TOKENS[$i]}" \
             HERMES_ADDON_DASHBOARD_PROXY_SECRET="$DASHBOARD_PROXY_SECRET" \
             HERMES_ADDON_DASHBOARD_PROFILE="$hermes_profile" \
+            HERMES_ADDON_DASHBOARD_UI="$DASHBOARD_UI" \
+            HERMES_ADDON_SOURCE_DIR="$SRC_DIR" \
             "$VENV_DIR/bin/python" "$DASHBOARD_LAUNCHER" dashboard \
             --host 127.0.0.1 --port "${port}" --skip-build --no-open
     ) &
@@ -1256,19 +1351,20 @@ wait_for_dashboard() {
     local port="${DASHBOARD_PORTS[$i]}"
 
     if [ "$DASHBOARD_AVAILABLE" != "true" ]; then
-        return
+        return 0
     fi
     log "[run] [$name] Waiting for dashboard..."
     local page=""
-    for _ in $(seq 1 15); do
-        page=$(curl -s -H "@$DASHBOARD_RUN_DIR/proxy-headers" "http://127.0.0.1:${port}/" 2>/dev/null || true)
+    for _ in $(seq 1 30); do
+        page=$(curl -s --connect-timeout 2 --max-time 3 -H "@$DASHBOARD_RUN_DIR/proxy-headers" "http://127.0.0.1:${port}/" 2>/dev/null || true)
         if [[ "$page" == *"${DASHBOARD_TOKENS[$i]}"* ]]; then
             log "[run] [$name] Dashboard ready"
-            return
+            return 0
         fi
         sleep 2
     done
     log "warning" "[run] [$name] Dashboard did not come up with its assigned token (dashboard API auth may not work)"
+    return 1
 }
 
 reload_nginx() {
@@ -1513,9 +1609,10 @@ done
 desktop_backend_start
 
 for i in "${!PROFILE_DIRS[@]}"; do
-    wait_for_dashboard "$i"
+    wait_for_dashboard "$i" || true
 done
 
+render_landing_page
 render_nginx_config
 
 reload_nginx

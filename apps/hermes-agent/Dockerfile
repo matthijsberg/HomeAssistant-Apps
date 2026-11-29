@@ -35,15 +35,12 @@ ENV LANG=C.UTF-8 \
     PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 
 # ── Pinned toolchain versions ───────────────────────────────────────
-# uv and Node follow Hermes' own pm/lock.json (NousResearch/hermes-agent
-# main, 2026-10-23); agent-browser follows the lock of the Hermes revision the
-# add-on runs (upstream has since retired it in favour of managed Chromium).
+# uv and Node follow Hermes' own pm/lock.json (NousResearch/hermes-agent).
 # Go, ttyd and the Homebrew installer are not pinned by Hermes and use their
 # latest release. Bump deliberately, together with the checksums.
 ARG NODE_VERSION=26.12.1
 ARG NODE_SHA256_AMD64=6170b2d474e1c626f43cff3adc118df9fe3b573258a4fc3d850c8dbc6b079bbd
 ARG NODE_SHA256_ARM64=42aa04922591ee5d4dbc7740d452621acf28508239daa512f5ee8c47ee224fdb
-ARG AGENT_BROWSER_VERSION=0.26.0
 ARG GO_VERSION=1.27.3
 ARG GO_SHA256_AMD64=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
 ARG GO_SHA256_ARM64=a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49
@@ -65,8 +62,7 @@ RUN case "$(dpkg --print-architecture)" in \
     && tar -C /usr --strip-components=1 -xJf /tmp/node.tar.xz \
         --exclude=CHANGELOG.md --exclude=LICENSE --exclude=README.md \
     && rm /tmp/node.tar.xz \
-    && node --version \
-    && npm install -g "agent-browser@${AGENT_BROWSER_VERSION}"
+    && node --version
 
 # ── GitHub CLI ───────────────────────────────────────────────────────
 RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
