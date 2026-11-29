@@ -1,10 +1,12 @@
 import os
 import json
+from datetime import datetime, timezone
 import httpx
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
 from .egress import redact_secrets
+from .langfuse_tracer import record_llm_generation
 from scanners.semgrep_runner import run_semgrep
 from scanners.gitleaks_runner import run_gitleaks
 from scanners.shellcheck_runner import run_shellcheck
@@ -12,17 +14,12 @@ from scanners.hadolint_runner import run_hadolint
 from surface.extractor import build_deployment_manifest
 
 
-def call_llm(
+def _dispatch_llm(
     prompt: str,
     system_instruction: str,
     provider_config: Dict[str, Any],
-    model_role: str = "triage",
     timeout: int = 60,
 ) -> Dict[str, Any]:
-    """
-    Invoke configured LLM provider (Gemini, Anthropic, OpenAI, Ollama, or OpenAI-compatible).
-    Returns {"text": ..., "tokens_in": ..., "tokens_out": ...}
-    """
     provider = provider_config.get("provider", "gemini")
     model = provider_config.get("model", "gemini-2.5-flash")
     api_key = provider_config.get("api_key", "")
@@ -130,6 +127,59 @@ def call_llm(
             "tokens_in": usage.get("prompt_tokens", 0),
             "tokens_out": usage.get("completion_tokens", 0),
         }
+
+
+def call_llm(
+    prompt: str,
+    system_instruction: str,
+    provider_config: Dict[str, Any],
+    model_role: str = "triage",
+    timeout: int = 60,
+) -> Dict[str, Any]:
+    """
+    Invoke configured LLM provider (Gemini, Anthropic, OpenAI, Ollama, or OpenAI-compatible)
+    and asynchronously emit a secret-redacted Langfuse trace when configured.
+    Returns {"text": ..., "tokens_in": ..., "tokens_out": ...}
+    """
+    provider = provider_config.get("provider", "gemini")
+    model = provider_config.get("model", "gemini-2.5-flash")
+    started_at = datetime.now(timezone.utc)
+    try:
+        result = _dispatch_llm(prompt, system_instruction, provider_config, timeout=timeout)
+    except Exception as exc:
+        ended_at = datetime.now(timezone.utc)
+        record_llm_generation(
+            provider_config=provider_config,
+            provider=provider,
+            model=model,
+            model_role=model_role,
+            system_instruction=system_instruction,
+            prompt=prompt,
+            output_text=None,
+            tokens_in=0,
+            tokens_out=0,
+            duration_ms=int((ended_at - started_at).total_seconds() * 1000),
+            started_at=started_at,
+            ended_at=ended_at,
+            error=f"{type(exc).__name__}",
+        )
+        raise
+    ended_at = datetime.now(timezone.utc)
+    record_llm_generation(
+        provider_config=provider_config,
+        provider=provider,
+        model=model,
+        model_role=model_role,
+        system_instruction=system_instruction,
+        prompt=prompt,
+        output_text=result.get("text", ""),
+        tokens_in=int(result.get("tokens_in", 0) or 0),
+        tokens_out=int(result.get("tokens_out", 0) or 0),
+        duration_ms=int((ended_at - started_at).total_seconds() * 1000),
+        started_at=started_at,
+        ended_at=ended_at,
+    )
+    return result
 
 
 def run_deterministic_prepass(target_dir: Path) -> Dict[str, Any]:

@@ -2,6 +2,20 @@
 
 All notable changes to the Mantis Security Agent are documented in this file.
 
+## [1.1.8] - 2026-11-29
+
+## What’s changed
+
+## 🚀 New features
+
+- 🚀 Added optional, fail-open Langfuse LLM tracing (`harness/langfuse_tracer.py`) wired into `harness/stages.py` (`call_llm`), asynchronously reporting secret-redacted prompts, responses, models, token counts, latencies, and errors under `environment: mantis`
+- 🚀 Added optional `langfuse` configuration block (`base_url`, `public_key`, `secret_key`) in `config.yaml` and `run.sh` (inactive when unconfigured)
+
+## 🧰 Maintenance
+
+- 🧰 Resolved ShellCheck SC2155 warning in `run.sh`
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_9391790163`, Verdict: CLEAN]
+
 ## [1.1.7] - 2026-11-29
 
 ## What’s changed
