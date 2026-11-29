@@ -1,6 +1,6 @@
 name: "Open HEMS"
 description: "Open-source Home Energy Management System: predictive heat pump, solar, dynamic tariffs, and battery dispatch."
-version: "0.108.31"
+version: "0.111.0"
 slug: "open_hems"
 init: false
 arch:

@@ -58,6 +58,8 @@ class DaikinInterlock:
         requested_mode = req_clean
 
         # 1. Forced Off (SG Stand 1: S10S=OFF, S11S=ON)
+        # Relay-only lockout: SG1 already forces compressor and BUH off with 0 P1P2 writes;
+        # leave CV master switch untouched (only SG4 isolates CV to prevent BUH firing).
         if requested_mode == "forced_off":
             if current_continuous_lockout_mins >= 150.0:
                 return DaikinHardwareCommand(
@@ -70,7 +72,7 @@ class DaikinInterlock:
             return DaikinHardwareCommand(
                 s10s_relay_on=False,
                 s11s_relay_on=True,
-                cv_master_switch_on=False,
+                cv_master_switch_on=True,
                 effective_mode="forced_off",
                 downgrade_reason=None
             )

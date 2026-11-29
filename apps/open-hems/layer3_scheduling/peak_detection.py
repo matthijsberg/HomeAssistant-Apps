@@ -68,7 +68,8 @@ def detect_dynamic_price_peaks(
             dt0_str,
             tuple(round(float(it.get("price", 0.0)), 4) for it in timeline_items),
             step_mins,
-            max_lockout_mins
+            max_lockout_mins,
+            round(float(min_lockout_saving_eur), 4),
         )
         if cache_key in _PEAK_CACHE:
             cached_peaks, cached_map = _PEAK_CACHE[cache_key]
@@ -196,24 +197,50 @@ def detect_dynamic_price_peaks(
         )
 
         # Vind de top-kam binnen het cluster (bij een al lopende blokkade op slot 0 blijft de kam verankerd op slot 0)
-        if is_hard_cluster and max_slots_cap > 0 and cluster_len > max_slots_cap:
+        # Strikte spitsuur-guard: een harde blokkade mag alleen in echte spitsuren (06:00-11:00 of 16:00-22:00) vallen,
+        # nooit uitlekken naar nachturen (22:00-06:00) of daluren (11:00-16:00).
+        def _in_spits_hour(slot_i: int) -> bool:
+            h_i = timeline_items[slot_i]["dt"].hour
+            return (6 <= h_i < 11) or (16 <= h_i < 22)
+
+        if is_hard_cluster and max_slots_cap > 0:
             if is_in_flight_continuation:
                 hard_start_idx = 0
                 hard_end_idx = min(e_idx, max_slots_cap - 1)
             else:
-                best_sub_start = s_idx
-                best_sub_avg = -1.0
-                for w_start in range(s_idx, e_idx - max_slots_cap + 2):
-                    w_end = w_start + max_slots_cap
-                    sub_avg = sum(float(timeline_items[k].get("price", 0.0)) for k in range(w_start, w_end)) / max_slots_cap
-                    if sub_avg > best_sub_avg:
-                        best_sub_avg = sub_avg
-                        best_sub_start = w_start
-                hard_start_idx = best_sub_start
-                hard_end_idx = best_sub_start + max_slots_cap - 1
+                # Beperk kandidaat-kam tot aaneengesloten spitsuren binnen het cluster
+                spits_indices = [k for k in range(s_idx, e_idx + 1) if _in_spits_hour(k)]
+                if len(spits_indices) < 2:
+                    is_hard_cluster = False
+                    hard_start_idx = -1
+                    hard_end_idx = -1
+                else:
+                    sp_s, sp_e = spits_indices[0], spits_indices[-1]
+                    sp_len = sp_e - sp_s + 1
+                    if sp_len > max_slots_cap:
+                        best_sub_start = sp_s
+                        best_sub_avg = -1.0
+                        for w_start in range(sp_s, sp_e - max_slots_cap + 2):
+                            w_end = w_start + max_slots_cap
+                            if not all(_in_spits_hour(k) for k in range(w_start, w_end)):
+                                continue
+                            sub_avg = sum(float(timeline_items[k].get("price", 0.0)) for k in range(w_start, w_end)) / max_slots_cap
+                            if sub_avg > best_sub_avg:
+                                best_sub_avg = sub_avg
+                                best_sub_start = w_start
+                        if best_sub_avg < 0.0:
+                            is_hard_cluster = False
+                            hard_start_idx = -1
+                            hard_end_idx = -1
+                        else:
+                            hard_start_idx = best_sub_start
+                            hard_end_idx = best_sub_start + max_slots_cap - 1
+                    else:
+                        hard_start_idx = sp_s
+                        hard_end_idx = sp_e
         else:
-            hard_start_idx = s_idx if (is_hard_cluster and max_slots_cap > 0) else -1
-            hard_end_idx = e_idx if (is_hard_cluster and max_slots_cap > 0) else -1
+            hard_start_idx = -1
+            hard_end_idx = -1
 
         # Inter-event dwell time safeguard: dwing minimaal 120 min hersteltijd af tussen harde blokkades
         # Whole-block economic saving evaluation: only interrupt a running modulated heat pump

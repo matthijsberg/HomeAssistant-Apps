@@ -310,37 +310,195 @@ def test_mqtt_parser_handles_long_payloads_qos_and_split_chunks():
     assert rest == bytearray()
 
 
-# --------------------------------------------------------------------------- Strict Relay-Only Mandate (never touch CV master switch)
+# --------------------------------------------------------------------------- SG4 Hydraulic CV-Master Interlock & Ownership
 def test_actuator_never_reenables_cv_master_switched_off_by_user(monkeypatch):
     import integrations.homeassistant.client as client
     from layer4_control.dispatch_state import PersistentState
 
     calls = []
-    monkeypatch.setattr(client, "call_ha_service", lambda d, s, data: calls.append((d, s, data["entity_id"])) or True)
+    monkeypatch.setattr(client, "call_ha_service", lambda d, s, data: calls.append((d, s, data["entity_id"], data.get("option"))) or True)
     state = PersistentState(None)
+
+    # 1. User manually turned CV off -> normal / SG1 / SG3 must NEVER turn it back on
+    for mode in ("normal", "forced_off", "advised_on"):
+        calls.clear()
+        states = {"switch.hc_mode_altherma_on": {"state": "off"},
+                  "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"}}
+        client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode(mode)
+        assert not any(c[2] == "switch.hc_mode_altherma_on" for c in calls)
+        assert state.get(client.CV_FORCED_OFF_KEY) in (None, False)
+
+    # 2. Entering SG4 when user ALREADY turned CV off -> must NOT claim ownership, and leaving SG4 keeps CV off
+    calls.clear()
     states = {"switch.hc_mode_altherma_on": {"state": "off"},
               "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"}}
-    act = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state)
-    act.execute_mode("normal")
-    assert ("switch", "turn_on", "switch.hc_mode_altherma_on") not in calls
+    client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("forced_on")
+    assert not any(c[2] == "switch.hc_mode_altherma_on" for c in calls)
+    assert ("input_select", "select_option", "input_select.warmtepomp_smart_grid_modus", "Geforceerd aan") in calls
+    assert state.get(client.CV_FORCED_OFF_KEY) in (None, False)
 
-    # Strict Relay-Only Mandate: Open HEMS must NEVER touch switch.hc_mode_altherma_on in ANY mode
+    calls.clear()
+    states = {"switch.hc_mode_altherma_on": {"state": "off"},
+              "input_select.warmtepomp_smart_grid_modus": {"state": "Geforceerd aan"}}
+    client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("normal")
+    assert not any(c[2] == "switch.hc_mode_altherma_on" for c in calls)
+
+
+def test_actuator_sg4_cv_interlock_break_before_make_and_restore(monkeypatch):
+    """SG4 turns CV master OFF BEFORE asserting Geforceerd aan, stays 0-write while held,
+    releases SG4 BEFORE restoring CV master ON, and leaves SG1/SG2/SG3 completely relay-only."""
+    import integrations.homeassistant.client as client
+    from layer4_control.dispatch_state import PersistentState
+
+    calls = []
+    monkeypatch.setattr(client, "call_ha_service", lambda d, s, data: calls.append((d, s, data["entity_id"], data.get("option"))) or True)
+    state = PersistentState(None)
+
+    # 1. SG1 (forced_off) and SG3 (advised_on) must NEVER touch switch.hc_mode_altherma_on (0 P1P2 writes)
+    for mode in ("forced_off", "advised_on", "normal"):
+        calls.clear()
+        states = {"switch.hc_mode_altherma_on": {"state": "on"},
+                  "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"}}
+        res = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode(mode)
+        assert res.success is True
+        assert not any(c[2] == "switch.hc_mode_altherma_on" for c in calls)
+        assert state.get(client.CV_FORCED_OFF_KEY) in (None, False)
+
+    # 2. Entering SG4 (forced_on): CV master MUST turn OFF *before* SG4 option is selected (break-before-make)
+    calls.clear()
+    states = {"switch.hc_mode_altherma_on": {"state": "on"},
+              "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"}}
+    res = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("forced_on")
+    assert res.success is True
+    assert calls == [
+        ("switch", "turn_off", "switch.hc_mode_altherma_on", None),
+        ("input_select", "select_option", "input_select.warmtepomp_smart_grid_modus", "Geforceerd aan"),
+    ]
+    assert state.get(client.CV_FORCED_OFF_KEY) is True
+
+    # 3. Subsequent ticks during SG4: idempotent 0-write no-op, ownership remains True
+    calls.clear()
+    states = {"switch.hc_mode_altherma_on": {"state": "off"},
+              "input_select.warmtepomp_smart_grid_modus": {"state": "Geforceerd aan"}}
+    res = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("forced_on")
+    assert res.success is True
+    assert calls == []
+    assert state.get(client.CV_FORCED_OFF_KEY) is True
+
+    # 4. Exiting SG4 -> normal: SG relay MUST leave Geforceerd aan *before* CV master turns back ON
+    calls.clear()
+    states = {"switch.hc_mode_altherma_on": {"state": "off"},
+              "input_select.warmtepomp_smart_grid_modus": {"state": "Geforceerd aan"}}
+    res = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("normal")
+    assert res.success is True
+    assert calls == [
+        ("input_select", "select_option", "input_select.warmtepomp_smart_grid_modus", "Automatisch"),
+        ("switch", "turn_on", "switch.hc_mode_altherma_on", None),
+    ]
+    assert state.get(client.CV_FORCED_OFF_KEY) is False
+
+
+def test_actuator_sg4_aborts_if_cv_isolation_fails_and_retries_cv_restore(monkeypatch):
+    """If CV master turn_off fails or is unavailable, SG4 must NOT be asserted (prevents BUH on CV).
+    If CV master turn_on fails transiently on exit, CV_FORCED_OFF_KEY stays True so the next tick retries."""
+    import integrations.homeassistant.client as client
+    from layer4_control.dispatch_state import PersistentState
+
+    calls = []
+    fail_cv = {"off": True, "on": False}
+
+    def fake_call(d, s, data):
+        calls.append((d, s, data["entity_id"], data.get("option")))
+        if data["entity_id"] == "switch.hc_mode_altherma_on" and s == "turn_off" and fail_cv["off"]:
+            return False
+        if data["entity_id"] == "switch.hc_mode_altherma_on" and s == "turn_on" and fail_cv["on"]:
+            return False
+        return True
+
+    monkeypatch.setattr(client, "call_ha_service", fake_call)
+    state = PersistentState(None)
+
+    # 1a. CV master unavailable -> SG4 must NOT be asserted
+    states = {"switch.hc_mode_altherma_on": {"state": "unavailable"},
+              "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"}}
+    res = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("forced_on")
+    assert res.success is False
+    assert not any(c[2] == "input_select.warmtepomp_smart_grid_modus" for c in calls)
+
+    # 1b. CV master turn_off service returns False -> SG4 must NOT be asserted
+    calls.clear()
+    states = {"switch.hc_mode_altherma_on": {"state": "on"},
+              "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"}}
+    res = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("forced_on")
+    assert res.success is False
+    assert not any(c[2] == "input_select.warmtepomp_smart_grid_modus" for c in calls)
+    assert state.get(client.CV_FORCED_OFF_KEY) in (None, False)
+
+    # 2. Now succeed entering SG4, then fail CV restore on exit -> ownership stays True for retry
+    fail_cv["off"] = False
+    fail_cv["on"] = True
+    calls.clear()
+    states = {"switch.hc_mode_altherma_on": {"state": "on"},
+              "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"}}
+    res = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("max_on")
+    assert res.success is True
+    assert state.get(client.CV_FORCED_OFF_KEY) is True
+
+    calls.clear()
+    states = {"switch.hc_mode_altherma_on": {"state": "off"},
+              "input_select.warmtepomp_smart_grid_modus": {"state": "Geforceerd aan"}}
+    res = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("normal")
+    assert res.success is False
+    assert ("input_select", "select_option", "input_select.warmtepomp_smart_grid_modus", "Automatisch") in calls
+    assert state.get(client.CV_FORCED_OFF_KEY) is True  # Armed for retry!
+
+    # 3. Next tick: SG already Automatisch, transient error cleared -> CV restored ON and flag cleared
+    fail_cv["on"] = False
+    calls.clear()
+    states = {"switch.hc_mode_altherma_on": {"state": "off"},
+              "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"}}
+    res = client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("normal")
+    assert res.success is True
+    assert calls == [("switch", "turn_on", "switch.hc_mode_altherma_on", None)]
+    assert state.get(client.CV_FORCED_OFF_KEY) is False
+
+
+def test_manual_sg4_cancel_restores_cv_master_and_reader_keeps_cv_enabled(monkeypatch):
+    """If user manually cancels SG4 -> Automatisch in HA, the next normal tick restores CV master ON.
+    While CV is isolated by HEMS, DaikinReader still reports space heating enabled."""
+    import integrations.homeassistant.client as client
+    from integrations.daikin_altherma.reader import DaikinReader
+    from layer4_control.dispatch_state import PersistentState
+
+    calls = []
+    monkeypatch.setattr(client, "call_ha_service", lambda d, s, data: calls.append((d, s, data["entity_id"], data.get("option"))) or True)
+    state = PersistentState(None)
+
+    # Enter SG4
     states = {"switch.hc_mode_altherma_on": {"state": "on"},
               "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"}}
     client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("forced_on")
-    assert ("switch", "turn_off", "switch.hc_mode_altherma_on") not in calls
-    assert ("input_select", "select_option", "input_select.warmtepomp_smart_grid_modus") in calls
+    assert state.get(client.CV_FORCED_OFF_KEY) is True
 
-    states = {"switch.hc_mode_altherma_on": {"state": "on"},
-              "input_select.warmtepomp_smart_grid_modus": {"state": "Geforceerd aan"}}
-    client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("forced_off")
-    assert ("switch", "turn_off", "switch.hc_mode_altherma_on") not in calls
+    # While isolated, both switch & P1P2 room circuit report 'off', thermostat stays 'heat'
+    isolated_states = {
+        "switch.hc_mode_altherma_on": {"state": "off"},
+        "climate.hc_room_room_heating": {"state": "off"},
+        "climate.woonkamer_climate_daikin": {"state": "heat"},
+    }
+    assert DaikinReader.is_space_heating_circuit_enabled(isolated_states, cv_forced_off_by_hems=True) is True
+    assert DaikinReader.is_space_heating_circuit_enabled(isolated_states, cv_forced_off_by_hems=False) is False
 
-    states = {"switch.hc_mode_altherma_on": {"state": "on"},
-              "input_select.warmtepomp_smart_grid_modus": {"state": "Geforceerd uit"}}
-    client.make_daikin_ha_actuator(states_map=states, dispatch_state=state).execute_mode("normal")
-    assert ("switch", "turn_on", "switch.hc_mode_altherma_on") not in calls
-    assert ("switch", "turn_off", "switch.hc_mode_altherma_on") not in calls
+    # User manually cancelled SG4 -> Automatisch; next tick executes 'normal'
+    calls.clear()
+    states_after_cancel = {
+        "switch.hc_mode_altherma_on": {"state": "off"},
+        "input_select.warmtepomp_smart_grid_modus": {"state": "Automatisch"},
+    }
+    res = client.make_daikin_ha_actuator(states_map=states_after_cancel, dispatch_state=state).execute_mode("normal")
+    assert res.success is True
+    assert calls == [("switch", "turn_on", "switch.hc_mode_altherma_on", None)]
+    assert state.get(client.CV_FORCED_OFF_KEY) is False
 
 
 def test_in_flight_hard_lockout_does_not_self_cancel_after_one_minute():

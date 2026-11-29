@@ -57,3 +57,7 @@ class SubsystemLiveState:
     battery_soc_pct: float = 50.0
     compressor_dwell_active: bool = False
     p1p2_write_budget_low: bool = False
+    sg3_comfort_setpoint_c: float = 21.0
+    is_space_heating_enabled: bool = True
+    is_dhw_enabled: bool = True
+    minutes_until_forced_dhw: Optional[float] = None

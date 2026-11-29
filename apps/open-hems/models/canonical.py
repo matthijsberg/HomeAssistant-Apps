@@ -484,6 +484,7 @@ class SpaceHeatingPlanSummary:
     room_temps_p95_c: List[float] = field(default_factory=list)
     unheated_temps_p05_c: List[float] = field(default_factory=list)
     unheated_temps_p95_c: List[float] = field(default_factory=list)
+    decision_explanation: str = ""
 
 
 @dataclass

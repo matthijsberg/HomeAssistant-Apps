@@ -144,12 +144,41 @@
     }
   }
 
-  ensureLoaded('hermes');
+  if (!inIframe) ensureLoaded('hermes');
+
+  function profileIndex(name) {
+    return profiles.findIndex(function(p) { return p.name.toLowerCase() === String(name).toLowerCase(); });
+  }
+
+  // Ingress: non-admin Home Assistant users only get their own profile's
+  // dashboard (nginx enforces this; the page just stops offering the rest).
+  function applyRole(data) {
+    if (!inIframe || !data || data.role === 'admin') return false;
+    btnHermes.style.display = 'none';
+    btnTerminal.style.display = 'none';
+    profileSelect.style.display = 'none';
+    frameHermes.className = 'hidden';
+    var own = data.role === 'user' ? profileIndex(data.profile) : -1;
+    if (own === -1 || !showDashboard) {
+      btnDashboard.style.display = 'none';
+      var msg = document.getElementById('noServices');
+      msg.textContent = 'No Hermes profile is linked to your Home Assistant user. Ask an administrator.';
+      msg.style.display = 'flex';
+      return true;
+    }
+    currentProfile = own;
+    current = '';
+    setMode('dashboard');
+    refreshStatus();
+    return true;
+  }
 
   // Auto-detect Home Assistant Ingress user and switch profile if match exists
   fetch('./ingress/user', { cache: 'no-store' })
     .then(function(r) { return r.json(); })
     .then(function(data) {
+      if (applyRole(data)) return;
+      if (inIframe) ensureLoaded('hermes');
       if (!data) return;
       var rawUser = data.user || data.remote_user || data.hass_user || '';
       if (!rawUser) return;
@@ -163,7 +192,7 @@
         if (profileSelect) profileSelect.value = String(matchIdx);
       }
     })
-    .catch(function() {});
+    .catch(function() { if (inIframe) ensureLoaded('hermes'); });
 
   var s = document.getElementById('statusSecure');
   s.textContent = window.isSecureContext ? '✅ Secure' : '⚠️ Not secure';

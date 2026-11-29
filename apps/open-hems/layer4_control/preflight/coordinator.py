@@ -6,7 +6,7 @@ Orchestrates pre-flight gatekeeper evaluations across all energy subsystems.
 
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
-from layer4_control.preflight.models import SubsystemLiveState, LockoutHorizon, GatekeeperDecision
+from layer4_control.preflight.models import SubsystemLiveState, LockoutHorizon
 from layer4_control.preflight.dhw_gatekeeper import DhwGatekeeper
 from layer4_control.preflight.heating_gatekeeper import HeatingGatekeeper
 from layer4_control.preflight.battery_gatekeeper import BatteryGatekeeper
@@ -83,11 +83,29 @@ class PreflightCoordinator:
 
         cur_mode = "normal"
         target_t = 50.0
+        now_dt = now or datetime.now(timezone.utc)
+        mins_until_forced_dhw: Optional[float] = state.minutes_until_forced_dhw
         if plan and getattr(plan, "slots", None):
             val = getattr(plan.slots[0].mode_code, "value", plan.slots[0].mode_code)
             cur_mode = str(val).strip().lower()
             if hasattr(plan.slots[0], "target_temp_c") and plan.slots[0].target_temp_c:
                 target_t = plan.slots[0].target_temp_c
+            if mins_until_forced_dhw is None:
+                for sl in plan.slots:
+                    s_val = str(getattr(sl.mode_code, "value", sl.mode_code)).strip().lower()
+                    if s_val in ("forced_on", "max_on", "forced_solar_boost_60", "forced_night_50"):
+                        raw_dt = getattr(sl, "dt_iso", None) or getattr(sl, "start_time_iso", None)
+                        if raw_dt:
+                            try:
+                                s_dt = datetime.fromisoformat(str(raw_dt).replace("Z", "+00:00"))
+                                mins_until_forced_dhw = max(0.0, (s_dt - now_dt).total_seconds() / 60.0)
+                                break
+                            except Exception:
+                                pass
+
+        if mins_until_forced_dhw != state.minutes_until_forced_dhw:
+            from dataclasses import replace
+            state = replace(state, minutes_until_forced_dhw=mins_until_forced_dhw)
 
         dhw_dec = self.dhw.evaluate(state, horizon, planned_mode=cur_mode, target_temp_c=target_t)
         is_dhw_running = dhw_dec.is_start
@@ -96,7 +114,8 @@ class PreflightCoordinator:
             state,
             horizon,
             is_dhw_running=is_dhw_running,
-            is_heating_active=is_heating_active
+            is_heating_active=is_heating_active,
+            planned_mode=cur_mode,
         )
         bat_dec = self.battery.evaluate(state, horizon)
 

@@ -761,7 +761,7 @@ def handle_get(handler, path: str, qp: dict) -> bool:
             "battery_simulated": bool(sim_battery_param and not battery_installed),
             "export_prices_eur": all_export_prices,
             "dhw_mode_timeline": all_dhw_timeline,
-            "dynamic_peaks": dynamic_peaks,
+            "dynamic_peaks": plan.dynamic_peaks if plan else dynamic_peaks,
             "forced_off_ranges": forced_off_ranges,
             "advised_off_ranges": advised_off_ranges,
             "dhw_planning_summary": dhw_planning_summary,

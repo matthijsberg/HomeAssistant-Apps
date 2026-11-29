@@ -4,6 +4,104 @@ All notable changes to the Hermes Agent Home Assistant add-on are documented her
 
 The format follows the spirit of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions match the add-on `version` in `config.yaml`.
 
+## [2.8.2] - 2026-11-29
+
+## What’s changed
+
+## 🛡️ Security
+
+- 🛡️ Added `apt-get upgrade -y` to `Dockerfile` base package installation, remediating Debian Bookworm `libzstd1` (`CVE-2026-124851`) and `libpam*` (`CVE-2025-6020`, `CVE-2024-22365`)
+- 🛡️ Synchronized monorepo `apps/hermes-agent` with v2.8.1 SHA-256 verified Node/Go/Homebrew installer pins (eliminating unverified `curl|sh` Dockerfile hygiene warnings)
+- 🛡️ Passed `profiles_from_list` explicitly from `profile-init.sh` to `ha-user-sync.sh` with a fail-closed default (`true`) and regression tests
+
+## 🐛 Bug fixes
+
+- 🐛 Replaced subshell `export HERMES_HOME` in `run.sh` with `cd "$home" || exit 1` + `exec env` and annotated indirect `trap` handler for clean ShellCheck compliance
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (gemini-4-argon) [Job: rev_b206f7d6c9, Verdict: CLEAN]
+
+## [2.8.1] - 2026-11-03
+
+### Security
+
+- **No Access to Home Assistant Backups:** The App no longer maps `/backup`. A compromised agent could previously delete or rewrite Home Assistant's own backups there. Hermes backups (periodic archives, pre-update backups, `hermes backup`) now go to `/share/hermes/backups/<profile>/`, which is also outside the container and also survives an App uninstall. Existing profile links and the `hermes backup` wrapper are repointed on start.
+
+### Changed
+
+- **Smaller Home Assistant Backups:** `.hermes/cache` and `.hermes/profiles/*/cache` are excluded from the App's Home Assistant backup.
+
+### Upgrade Note
+
+- Archives from earlier versions stay in `/backup/hermes`; the App can no longer reach them. Move them to `/share/hermes/backups` (e.g. with the SSH or Samba App) if you want to keep them.
+
+## [2.8.0] - 2026-11-02
+
+Ports upstream [hermes-ha-addon](https://github.com/WolframRavenwolf/hermes-ha-addon) v1.3.5–v1.3.9 (base was v1.3.4) and adds per-user dashboard access.
+
+### Added
+
+- **Per-User Sidebar Access:** Non-admin Home Assistant users can now open Hermes in the sidebar (`panel_admin: false`). The App looks up Home Assistant users and their person entities at start and every 10 minutes. Administrators get every profile, the terminals and the full dashboard. Other users get only their own profile's dashboard, where they can set up WhatsApp, Telegram and other messaging, providers, API keys, skills (on/off), cron jobs and their persona. They cannot reach the terminals, file browser, secret reveal, raw config, MCP servers, plugin/skill installs, Hermes updates, operations or other profiles. Users without a profile see a notice. Until Home Assistant has answered, the sidebar is closed for everyone.
+- **Stable Hermes Source (upstream 1.3.8/1.3.9):** With the official repository and an empty `git_ref`, fresh installs clone the latest verified Stable release instead of `main`, and `auto_update` follows the saved channel. A source fetch timeout no longer stops startup.
+- **Detailed Health (upstream 1.3.5):** `/<profile>/health/detailed` is forwarded to the profile's API (API key required).
+
+### Security
+
+- **Dashboard Behind the Proxy Only:** Dashboards now require a per-start secret that only nginx sends, and their session token is minted by the App instead of read from `index.html`. Local processes (including the coding-agent user) can no longer fetch the token from `127.0.0.1` and open a root terminal through `/api/pty`. The nginx configuration that holds these values is now `0600`.
+- **Dashboard Gateway Controls Refused (upstream 1.3.7):** Start/Stop/Restart in the dashboard return HTTP 409 instead of starting a second, unmanaged gateway. Use the App's controls.
+
+### Fixed
+
+- **Gateway Launcher (upstream 1.3.5/1.3.6):** Sticky `active_profile` selections are masked without replacing Hermes' root helper with `/dev/null` (the cause the 2.5.0 workaround avoided). After Hermes switches to its managed interpreter the gateway re-enters as `/usr/local/lib/hermes-cli/hermes`, keeps its source path and stays discoverable as a gateway process.
+- **Dashboards on Their Own Profile (upstream 1.3.5):** Dashboards start through `dashboard-launcher.py` with their assigned home, unaffected by an interactive `hermes profile use`.
+- **Desktop Backend Relaunch (upstream 1.3.5):** The launcher keeps a real script path and reads its password only after Hermes' interpreter relaunch.
+
+### Not Ported
+
+- Upstream 1.3.10 (startup probe against the persistent home): the fork's probe already avoids lazy installs; to be measured before changing.
+- Upstream 1.3.9's Go checksum: already covered by 2.7.0 with a newer Go.
+
+## [2.7.0] - 2026-11-02
+
+### Added
+
+- **Claude Code and Antigravity CLI:** New options `enable_claude_code` and `enable_antigravity` install the latest `claude` / `agy` with the vendors' checksum-verifying installers into `/config/.coding-agents`. Both update themselves. Hermes' `claude-code` and `antigravity-cli` skills can then delegate coding work to them.
+- **Coding-agent isolation:** The CLIs run as the unprivileged user `coder` with a clean environment. They get read/write access only to `coding_agent_dirs` (default `/config/projects`, `/config/workspace`). Everything else in `/config`, `/share` and `/media`, plus `/backup` and `/data`, is closed to them. Credentials come from an interactive login or from `env_vars` named `CODING_AGENT_<NAME>`.
+
+### Security
+
+- **Ingress Only From Supervisor:** The ingress server (port 49169) accepted connections from every container on the `hassio` network. Ingress injects the dashboard token and serves the terminal, so any other App could open a root shell without logging in. It now only accepts the Supervisor ingress proxy (`172.30.32.2`); `/health` stays open for the watchdog.
+- **Terminals on Private Sockets:** ttyd no longer listens on `127.0.0.1` TCP ports, where every local process could reach an unauthenticated root shell. It uses unix sockets in `/run/hermes-ttyd` (root and the nginx workers only).
+- **Pinned Toolchain:** uv `0.13.5` (by digest) and Node.js `26.12.1` follow Hermes' `pm/lock.json`. agent-browser `0.26.0` follows the lock of the Hermes revision in use. Go `1.27.3` and the Homebrew installer are pinned to their latest release. Node.js, Go and the Homebrew installer are checked against SHA-256 checksums. Previously `uv:latest`, NodeSource's `setup_22.x` script, unpinned `agent-browser` and Homebrew's `HEAD` installer were used.
+
+### Changed
+
+- **Node.js 22 → 26:** Node.js now comes from the official tarball at the version Hermes pins (Hermes supports `^22.22 || ^24.11 || >=26`).
+
+## [2.6.1] - 2026-10-01
+
+### Fixed
+
+- **MQTT Sensors Start Late:** When the Mosquitto App has not (yet) registered its MQTT service with the Supervisor, the reporter used REST for the whole session. It now checks every 5 minutes and switches to MQTT discovery as soon as the broker is available, without restarting the App.
+- **Startup URLs:** With an empty `hass_url` (internal Supervisor connection) the startup summary showed `http://supervisor:8080`. It now shows the URL configured in Home Assistant.
+
+## [2.6.0] - 2026-10-01
+
+### Added
+
+- **Assist Conversation Agent:** New Home Assistant integration **Hermes Agent** (`ha_integration/custom_components/hermes_agent`) that makes Hermes selectable as the conversation agent of an Assist pipeline. Each request is routed to the profile of the Home Assistant user who made it; voice satellites use the primary profile. Follow-up questions continue the same Hermes session, and answers are kept short and speech-friendly.
+- **MQTT Discovery Sensors:** Status sensors are announced through MQTT discovery as a **Hermes Agent** device with one sub-device per profile. They have stable entities (`binary_sensor.hermes_agent_<profile>`, `…_gateway`, `…_api`, `sensor.hermes_agent_app_version`) that survive Home Assistant restarts and become unavailable when the App stops. Without MQTT the previous REST sensors are used.
+- **Supervisor Watchdog:** `watchdog` now points at the App's ingress `/health`, so Supervisor restarts the App if it stops responding (enable *Watchdog* on the App's Info page).
+
+### Security
+
+- **Closed-by-Default Messaging:** Profiles without any messaging allowlist get `GATEWAY_ALLOWED_USERS=homeassistant`. Home Assistant events keep working; a messaging platform enabled later rejects unknown senders until its own allowlist is set. Existing allowlists are never changed.
+
+### Fixed
+
+- **Documentation:** The Assist section described a "Server URL" field that the built-in OpenAI Conversation integration does not have. It now documents the bundled integration.
+
 ## [2.5.0] - 2026-10-01
 
 ### Security

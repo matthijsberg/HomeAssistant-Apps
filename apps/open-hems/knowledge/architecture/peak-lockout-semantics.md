@@ -38,6 +38,12 @@ The per-slot truth for dispatch is strictly represented by:
 * `slot_lockout_map[slot_idx]`: Maps slot index to the controlling peak metadata.
 * `hard_lockout_slot_indices`: Set of slot indices where compressor heating is hard-locked.
 
+### Invariant 4: Dynamic Empirical Temp-vs-Power & Percentage Lockout Economics
+Every candidate hard lockout crest is verified by an energy-conserving A/B counterfactual (`layer3_scheduling/lockout_economics.py`) backed by the self-learned outdoor-temperature vs. power and defrost model (`layer2_calibration/temp_power_model.py`, calibrated daily from InfluxDB telemetry):
+* **Scenario B (Run-through / `advised_off` -> SG2):** Heat pump runs through the peak at peak tariffs, peak COP(T_out), and empirical peak defrost overhead.
+* **Scenario A (Block / `forced_off` + Recovery):** Zero compressor draw during the peak; post-peak recovery replaces the exact net shifted thermal demand (minus passive envelope cooling credit) at post-peak tariffs (including solar surplus), post-peak COP(T_out), post-peak defrost overhead, plus the cold-start transient surge penalty.
+* **Percentage Gate (`peak_lockout.min_saving_pct`, default `10.0%`):** A hard lockout is activated only when net relative saving exceeds `min_saving_pct` (with 2% in-flight anti-chatter hysteresis). Otherwise the candidate crest is downgraded to `advised_off` (run-through).
+
 ### Invariant 3: Universal Downstream Enforcement
 All planning and control modules must strictly respect `hard_lockout_slot_indices`:
 1. **DHW DP Optimizer:** Enforces $u_t = 0$ for all $t \in \text{hard\_lockouts}$.

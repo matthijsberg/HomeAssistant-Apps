@@ -169,32 +169,47 @@ def handle_get(handler, path: str, qp: dict) -> bool:
         advised_off_ranges = extract_plan_soft_advice_ranges(future_slots_for_overlay, history_count=len(hist_pts), is_15m=is_15m)
         heating_ranges = extract_plan_heating_ranges(future_slots_for_overlay, history_count=len(hist_pts), is_15m=is_15m, domain="space_heating")
 
-        # Build dynamic, human-readable decision explanation for space heating
+        # Build dynamic, human-readable decision explanation from canonical Layer 3 plan data (no hardcoded seasons)
         run_strs = [f"{hr.get('start_label', '')}–{hr.get('end_label', '')}" for hr in heating_ranges]
         lockout_strs = [f"{fo.get('start_label', '')}–{fo.get('end_label', '')}" for fo in forced_off_ranges]
+        advised_strs = [f"{ao.get('start_label', '')}–{ao.get('end_label', '')}" for ao in advised_off_ranges]
 
-        has_evening_run = any(any(h in hr.get('start_label', '') for h in ["18:", "19:", "20:", "21:", "22:"]) for hr in heating_ranges)
-        has_night_run = any(any(h in hr.get('start_label', '') for h in ["01:", "02:", "03:", "04:", "05:"]) for hr in heating_ranges)
+        canonical_sh_expl = (
+            getattr(plan.heating_summary, "decision_explanation", "")
+            if (plan and plan.heating_summary)
+            else ""
+        )
+        if canonical_sh_expl:
+            comfort_text = canonical_sh_expl
+        elif not heating_ranges:
+            t_out_min = min(out_temps) if out_temps else 15.0
+            t_out_max = max(out_temps) if out_temps else 15.0
+            comfort_text = (
+                f"Geen stookruns gepland (buiten {t_out_min:.1f}–{t_out_max:.1f} °C): "
+                f"binnentemperatuur blijft boven de startgrens ({t_start_threshold:.1f} °C)."
+            )
+        else:
+            t_out_min = min(out_temps) if out_temps else 5.0
+            t_out_max = max(out_temps) if out_temps else 10.0
+            comfort_text = (
+                f"Buitentemperatuur {t_out_min:.1f}–{t_out_max:.1f} °C; warmtepomp moduleert op de stooklijn "
+                f"rond setpoint {t_baseline:.1f} °C (startgrens {t_start_threshold:.1f} °C)."
+            )
 
-        comfort_reasons = []
-        if has_evening_run:
-            comfort_reasons.append("Avondherstel: na de avondspits koelt de woning af door wegvallende zon en dalende buitentemperatuur. Zodra de binnentemperatuur naar 19,6 °C daalt, start een rustige stookcyclus (min. 2u runtijd) om de woonkamer stabiel op 20,0 °C te houden.")
-
-        comfort_reasons.append("Geen middagstook: om 14:00–16:00 is de buitentemperatuur hoog (~19 °C) en het warmteverlies minimaal. Vloerverwarming heeft een minimale runtijd van 2 uur (~9 kWh thermisch); stoken op een zonnige middag zou leiden tot oververhitting (>21,5 °C), waarbij die buffer over de 5 tussenliggende uren grotendeels weglekt.")
-
-        if has_night_run:
-            comfort_reasons.append("Nachtvallei Pre-heat: benutting van het laagste nachttarief om de betondekvloer (13,2 kWh/K) thermisch voor te laden, zodat de woning de dure ochtendpiek passief overbrugt.")
-
-        if not heating_ranges:
-            comfort_reasons = ["Geen stookruns nodig: binnentemperatuur blijft stabiel boven de comfortgrens (19,6 °C) door milde buitentemperatuur en passieve zonnewinst."]
+        if lockout_strs:
+            lockout_text = f"Harde spitsblokkades: {', '.join(lockout_strs)}"
+        elif advised_strs:
+            lockout_text = f"Geen harde spitsblokkades (alleen blokadvies: {', '.join(advised_strs)}; doordraaien voordeliger)"
+        else:
+            lockout_text = "Geen spitsblokkades"
 
         heating_explanation = {
             "title": "Ruimteverwarming: Stookstrategie & Vloerbuffer Redenering",
             "status_badge": "Stookseizoen Actief" if t_active else "Standby",
-            "comfort_text": " ".join(comfort_reasons),
+            "comfort_text": comfort_text,
             "planned_runs_text": ", ".join(run_strs) if run_strs else "Geen actieve runs gepland",
-            "buffer_text": "Betonnen dekvloer (13,2 kWh/K) met 3–4u thermische vertraging; buffert energie voor piekoverbrugging.",
-            "lockout_text": f"Spitsblokkades: {', '.join(lockout_strs)}" if lockout_strs else "Geen spitsblokkades"
+            "buffer_text": "Betonnen dekvloer (13,2 kWh/K) met 3–4u thermische vertraging; buffert energie alleen wanneer netto voordeliger dan continu moduleren.",
+            "lockout_text": lockout_text,
         }
 
         handler._send_json({

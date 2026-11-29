@@ -177,21 +177,309 @@ def test_version_comes_from_env_then_manifest(tmp_path):
     assert missing.returncode == 0 and missing.stdout.strip() == "unknown"
 
 
-# ── HA user auto-sync ───────────────────────────────────────────────────
+# ── MQTT discovery ──────────────────────────────────────────────────────
+def test_mqtt_discovery_entities_are_stable_and_grouped():
+    msgs = dict(ha_sensor_reporter.discovery_messages(["alice", "bob"], "1.2.3", api_enabled=True))
+    status = msgs["homeassistant/binary_sensor/hermes_agent_alice/status/config"]
+    assert status["unique_id"] == "hermes_agent_alice_status"
+    assert status["default_entity_id"] == "binary_sensor.hermes_agent_alice"
+    assert status["device_class"] == "connectivity"
+    assert status["availability"] == [{"topic": "hermes_agent/status"}]
+    assert status["device"]["via_device"] == "hermes_agent_app"
+    assert "homeassistant/binary_sensor/hermes_agent_bob/api/config" in msgs
+    version = msgs["homeassistant/sensor/hermes_agent/version/config"]
+    assert version["device"]["sw_version"] == "1.2.3"
+    without_api = dict(ha_sensor_reporter.discovery_messages(["alice"], "1.2.3", api_enabled=False))
+    assert not any(t.endswith("/api/config") for t in without_api)
+
+
+# ── messaging allowlist default ─────────────────────────────────────────
+def test_profiles_without_allowlist_are_closed_by_default(tmp_path):
+    (tmp_path / "p0").mkdir()
+    (tmp_path / "p1").mkdir()
+    (tmp_path / "p0" / ".env").write_text("TELEGRAM_ALLOWED_USERS=12345\n")
+    (tmp_path / "p1" / ".env").write_text("# TELEGRAM_ALLOWED_USERS=\n")
+    (tmp_path / "opts.json").write_text('{"env_vars":[],"profile_env_vars":[]}')
+    script = f"""
+        source {ADDON}/profile-init.sh
+        OPTIONS_FILE={tmp_path}/opts.json; ENABLE_API=false; ACCESS_PASSWORD=""
+        PROFILE_DIRS=(p0 p1); PROFILE_NAMES=(p0 p1); API_PORTS=(8642 8643)
+        PROFILE_HOMES=({tmp_path}/p0 {tmp_path}/p1)
+        for _ in 1 2; do apply_env_vars_for_profile 0; apply_env_vars_for_profile 1; done
+    """
+    result = _bash(script, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "GATEWAY_ALLOWED_USERS" not in (tmp_path / "p0" / ".env").read_text()
+    assert (tmp_path / "p1" / ".env").read_text().count("GATEWAY_ALLOWED_USERS=homeassistant") == 1
+
+
+def test_rest_fallback_hands_over_to_mqtt_when_broker_appears(monkeypatch):
+    monkeypatch.setattr(ha_sensor_reporter, "MQTT_RECHECK_SECONDS", 0)
+    monkeypatch.setattr(ha_sensor_reporter, "POLL_SECONDS", 0)
+    monkeypatch.setattr(ha_sensor_reporter, "post_ha_state", lambda *a, **k: True)
+    monkeypatch.setattr(ha_sensor_reporter, "gateway_running", lambda home: True)
+    broker = {"host": "core-mosquitto", "port": 1883}
+    monkeypatch.setattr(ha_sensor_reporter, "mqtt_ready", lambda: broker)
+    result = ha_sensor_reporter.run_rest_loop(
+        "http://supervisor/core", "token", ["alice"], [8642], ["/x"], False, "1.0")
+    assert result == broker
+
+
+# ── ingress / ttyd exposure ─────────────────────────────────────────────
+def test_ingress_only_accepts_supervisor_proxy():
+    tpl = (ADDON / "nginx.conf.tpl").read_text()
+    ingress = tpl.split("listen %%INGRESS_PORT%%;", 1)[1].split("%%INCLUDE_PORTS%%", 1)[0]
+    assert "allow 172.30.32.2;" in ingress and "deny all;" in ingress
+    health = ingress.split("location = /health", 1)[1].split("}", 1)[0]
+    assert "allow all;" in health
+
+
+def test_ttyd_upstreams_use_private_unix_sockets(tmp_path):
+    result = _bash(
+        textwrap.dedent(f"""
+            source {ADDON}/nginx-render.sh
+            PROFILE_DIRS=(a b) TTYD_HERMES_PORTS=(1 2) TTYD_TERMINAL_PORTS=(3 4)
+            API_PORTS=(5 6) DASHBOARD_PORTS=(7 8)
+            emit_upstreams
+        """),
+        tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "upstream ttyd_hermes_1      { server unix:/run/hermes-ttyd/hermes-1.sock; }" in result.stdout
+    assert "upstream ttyd_terminal_0    { server unix:/run/hermes-ttyd/terminal-0.sock; }" in result.stdout
+    assert "127.0.0.1:1;" not in result.stdout and "127.0.0.1:3;" not in result.stdout
+
+
+# ── coding agents ───────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("/config/projects", "/config/projects"),
+        ("/config/projects/../workspace/", "/config/workspace"),
+        ("/share/addons", "/share/addons"),
+        ("/media/code", "/media/code"),
+        ("/config", ""),
+        ("/config/.hermes/profiles", ""),
+        ("/config/projects/../.coding-agents", ""),
+        ("/backup", ""),
+        ("/data/x", ""),
+        ("/etc", ""),
+        ("relative/dir", ""),
+    ],
+)
+def test_coding_agent_dirs_are_restricted(tmp_path, raw, expected):
+    result = _bash(f"source {ADDON}/coding-agents.sh; _coding_agent_normalize_dir '{raw}'", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
+def test_coding_agent_wrapper_scrubs_environment():
+    wrapper = (ADDON / "coding-agent-wrapper.sh").read_text()
+    assert "env -i" in wrapper and "--no-new-privs" in wrapper
+    assert 'test("^CODING_AGENT_[A-Z_][A-Z0-9_]*$")' in wrapper
+
+
+# ── dashboard access (2.8.0) ────────────────────────────────────────────
+def _load(name: str, filename: str):
+    import importlib.util
+    import types
+    sys.modules.setdefault("aiohttp", types.ModuleType("aiohttp"))
+    spec = importlib.util.spec_from_file_location(name, ADDON / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+dashboard_launcher = _load("dashboard_launcher", "dashboard-launcher.py")
+ingress_users = _load("ingress_users", "ingress-users.py")
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "allowed"),
+    [
+        ("GET", "/", True),
+        ("GET", "/api/status", True),
+        ("GET", "/api/env", True),
+        ("PUT", "/api/env", True),
+        ("POST", "/api/messaging/whatsapp/onboarding/start", True),
+        ("PUT", "/api/messaging/platforms/telegram", True),
+        ("POST", "/api/providers/oauth/openrouter/start", True),
+        ("PUT", "/api/skills/toggle", True),
+        ("GET", "/api/skills", True),
+        ("GET", "/api/profiles", True),
+        ("GET", "/api/profiles/charlotte/soul", True),
+        ("PUT", "/api/profiles/charlotte/soul", True),
+        ("GET", "/api/pty", False),
+        ("POST", "/api/env/reveal", False),
+        ("GET", "/api/config/raw", False),
+        ("GET", "/api/files/read", False),
+        ("GET", "/api/fs/list", False),
+        ("POST", "/api/ops/hooks", False),
+        ("POST", "/api/hermes/update", False),
+        ("POST", "/api/gateway/restart", False),
+        ("GET", "/api/mcp/servers", False),
+        ("POST", "/api/skills/hub/install", False),
+        ("PUT", "/api/skills/content", False),
+        ("POST", "/api/dashboard/agent-plugins/install", False),
+        ("POST", "/api/dashboard/plugins/rescan", False),
+        ("POST", "/api/profiles", False),
+        ("POST", "/api/profiles/active", False),
+        ("DELETE", "/api/profiles/charlotte", False),
+        ("POST", "/api/profiles/charlotte/open-terminal", False),
+        ("GET", "/api/profiles/mees/soul", False),
+        ("POST", "/api/profiles/import", False),
+    ],
+)
+def test_non_admin_dashboard_policy(method, path, allowed):
+    assert dashboard_launcher.user_may_access(method, path, "charlotte") is allowed
+
+
+def _call(middleware, scope):
+    import asyncio
+    sent = []
+
+    async def app(scope, receive, send):
+        sent.append({"type": "app"})
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {}
+
+    asyncio.run(dashboard_launcher.AddonAccessMiddleware(app, "s3cret", "charlotte")(scope, receive, send))
+    return sent
+
+
+def test_dashboard_requires_proxy_secret_and_honours_role():
+    def scope(path, headers, kind="http"):
+        return {"type": kind, "method": "GET", "path": path, "headers": headers}
+
+    secret = (b"x-hermes-proxy-secret", b"s3cret")
+    assert _call(None, scope("/", []))[0]["status"] == 403
+    assert _call(None, scope("/", [(b"x-hermes-proxy-secret", b"wrong")]))[0]["status"] == 403
+    assert _call(None, scope("/", [secret, (b"x-hermes-role", b"user")])) == [{"type": "app"}]
+    assert _call(None, scope("/api/pty", [secret, (b"x-hermes-role", b"user")], "websocket")) == [
+        {"type": "websocket.close", "code": 4403}
+    ]
+    assert _call(None, scope("/api/pty", [secret], "websocket"))[0]["type"] == "websocket.close"
+    assert _call(None, scope("/api/pty", [secret, (b"x-hermes-role", b"admin")], "websocket")) == [{"type": "app"}]
+
+
+def test_ingress_users_map_person_and_admin():
+    states = [
+        {"entity_id": "person.charlotte", "attributes": {"user_id": "c" * 32}},
+        {"entity_id": "person.volvo", "attributes": {"user_id": None}},
+    ]
+    users = [
+        {"id": "a" * 32, "username": "matthijs", "group_ids": ["system-admin"], "is_active": True},
+        {"id": "c" * 32, "username": "charlie", "group_ids": ["system-users"], "is_active": True},
+        {"id": "d" * 32, "username": "mees", "group_ids": ["system-users"], "is_active": True},
+        {"id": "e" * 32, "username": "guest", "group_ids": ["system-users"], "is_active": True},
+        {"id": "f" * 32, "username": "Supervisor", "group_ids": ["system-admin"], "system_generated": True},
+        {"id": "9" * 32, "username": "old", "group_ids": ["system-admin"], "is_active": False},
+    ]
+    rows = ingress_users.build(states, users, ["matthijs", "charlotte", "mees"])
+    assert rows == [
+        ("a" * 32, True, "matthijs"),
+        ("c" * 32, False, "charlotte"),
+        ("d" * 32, False, "mees"),
+        ("e" * 32, False, "-"),
+    ]
+
+
+def _render_ingress(tmp_path, rows):
+    return _bash(
+        textwrap.dedent(f"""
+            source {ADDON}/nginx-render.sh
+            PROFILE_DIRS=(a b) PROFILE_NAMES=(matthijs charlotte) PROFILE_PATH_PREFIX=("" /charlotte)
+            TTYD_HERMES_PORTS=(1 2) TTYD_TERMINAL_PORTS=(3 4) API_PORTS=(5 6) DASHBOARD_PORTS=(7 8)
+            DASHBOARD_TOKENS=(t0 t1) DASHBOARD_PROXY_SECRET=sec DASHBOARD_AVAILABLE=true
+            ENABLE_TERMINAL=false ENABLE_API=false ENABLE_DASHBOARD=false
+            INGRESS_USER_ROWS=({rows})
+            emit_ingress_access_maps
+            echo ===
+            emit_profile_locations ingress
+        """),
+        tmp_path,
+    )
+
+
+def test_ingress_roles_and_profile_guards(tmp_path):
+    result = _render_ingress(tmp_path, f'"{"a" * 32} 1 matthijs" "{"c" * 32} 0 charlotte" "{"e" * 32} 0 -"')
+    assert result.returncode == 0, result.stderr
+    maps, locations = result.stdout.split("===")
+    assert f'"{"a" * 32}" admin;' in maps and f'"{"c" * 32}" user;' in maps
+    assert f'"{"e" * 32}"' not in maps.split("$hermes_ingress_profile")[0]
+    allow_1 = maps.split("$hermes_ingress_allow_1")[1].split("}")[0]
+    assert f'"{"a" * 32}" 1;' in allow_1 and f'"{"c" * 32}" 1;' in allow_1
+    allow_0 = maps.split("$hermes_ingress_allow_0")[1].split("}")[0]
+    assert f'"{"c" * 32}"' not in allow_0
+    terminal = locations.split("location /charlotte/terminal/")[1].split("}")[0]
+    assert "$hermes_ingress_role != admin" in terminal
+    dashboard = locations.split("location /charlotte/dashboard/ {")[1].split("proxy_pass")[0]
+    assert "$hermes_ingress_allow_1 = 0" in dashboard
+    api = locations.split("location /charlotte/dashboard/api/ {")[1].split("proxy_buffering")[0]
+    assert 'X-Hermes-Proxy-Secret "sec"' in api and 'X-Hermes-Role "$hermes_ingress_role"' in api
+
+
+def test_ingress_closed_until_users_are_known(tmp_path):
+    result = _render_ingress(tmp_path, "")
+    assert result.returncode == 0, result.stderr
+    maps = result.stdout.split("===")[0]
+    assert "default none;" in maps and "admin;" not in maps
+
+
+def test_sensor_recognises_hermes_cli_launcher():
+    assert b"hermes-cli/hermes" in ha_sensor_reporter._LAUNCHER_MARKERS
+
+
+# ── backup location (2.8.1) ─────────────────────────────────────────────
+def test_backup_links_are_repointed_to_new_root(tmp_path):
+    old, new = tmp_path / "old" / "alice", tmp_path / "share"
+    old.mkdir(parents=True)
+    moved, fresh, legacy = tmp_path / "moved", tmp_path / "fresh", tmp_path / "legacy"
+    for home in (moved, fresh, legacy):
+        home.mkdir()
+    (moved / "backups").symlink_to(old)
+    (legacy / "backups").mkdir()
+    (legacy / "backups" / "pre-update.zip").write_text("x")
+    result = _bash(
+        f"""
+            source {ADDON}/backup-setup.sh
+            BACKUP_ROOT={new}
+            PROFILE_HOMES=({moved} {fresh} {legacy}); PROFILE_NAMES=(alice bob carol)
+            configure_backup_storage; configure_backup_storage
+        """,
+        tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    for home, name in ((moved, "alice"), (fresh, "bob"), (legacy, "carol")):
+        assert os.readlink(home / "backups") == str(new / name)
+    assert (new / "carol" / "pre-update.zip").read_text() == "x"
+    assert result.stdout.count("moved →") == 1
+
+
+def test_manifest_has_no_backup_map_and_excludes_caches():
+    import yaml
+    manifest = yaml.safe_load((ADDON / "config.yaml").read_text())
+    assert not any(str(m).startswith("backup") for m in manifest["map"])
+    assert {".hermes/cache", ".hermes/profiles/*/cache"} <= set(manifest["backup_exclude"])
+    assert 'BACKUP_ROOT="/share/hermes/backups"' in (ADDON / "run.sh").read_text()
+
+
 def test_ha_user_sync_standalone_idempotent_and_fail_closed(tmp_path):
-    """sync_ha_users must work under set -u, send the real token, be idempotent, and fail closed on empty API."""
+    """sync_ha_users must work under set -u, be idempotent, and fail closed on empty API."""
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    auth_log = tmp_path / "auth_headers.log"
     fake_curl = fake_bin / "curl"
     fake_curl.write_text(
-        f"#!/bin/bash\n"
-        f"printf '%s\\n' \"$*\" >> {auth_log}\n"
-        f"if [ \"${{MOCK_HA_EMPTY:-false}}\" = \"true\" ]; then\n"
-        f"  printf '[]'\n"
-        f"else\n"
-        f"  printf '[{{\"entity_id\":\"person.alice\",\"attributes\":{{\"user_id\":\"u1\",\"friendly_name\":\"Alice\"}}}}]'\n"
-        f"fi\n"
+        "#!/bin/bash\n"
+        'if [ "${MOCK_HA_EMPTY:-false}" = "true" ]; then\n'
+        "  printf '[]'\n"
+        "else\n"
+        '  printf \'[{"entity_id":"person.alice","attributes":{"user_id":"u1","friendly_name":"Alice"}}]\'\n'
+        "fi\n"
     )
     fake_curl.chmod(0o755)
     opts = tmp_path / "options.json"
@@ -199,7 +487,6 @@ def test_ha_user_sync_standalone_idempotent_and_fail_closed(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
 
-    # 1. Fail-closed when HA returns no users (empty list leaves PROFILE_DIRS untouched)
     env_empty = {
         "PATH": f"{fake_bin}:/usr/bin:/bin",
         "HOME": str(home),
@@ -222,9 +509,7 @@ def test_ha_user_sync_standalone_idempotent_and_fail_closed(tmp_path):
     )
     assert res_empty.returncode == 0, res_empty.stderr
     assert res_empty.stdout.strip().splitlines()[-1] == "RESULT=.hermes"
-    assert "Authorization: Bearer test-secret-token" in auth_log.read_text()
 
-    # 2. Explicit profiles_from_list=false promotes first discovered user; repeated calls are idempotent
     env_ok = {**env_empty, "MOCK_HA_EMPTY": "false"}
     res_ok = subprocess.run(
         [

@@ -36,11 +36,18 @@ http {
 
 %%UPSTREAMS%%
 %%DASHBOARD_MAPS%%
+%%INGRESS_ACCESS_MAPS%%
 
     # ── Ingress (HA sidebar — landing page) ──────────────────────────
     server {
         listen %%INGRESS_PORT%%;
         server_name _;
+
+        # Ingress injects the dashboard token and serves a root terminal without
+        # its own auth, so only the Supervisor ingress proxy may connect. Other
+        # containers on the hassio network get 403.
+        allow 172.30.32.2;
+        deny all;
 
         location = / {
             root /var/www;
@@ -57,7 +64,9 @@ http {
             add_header Content-Disposition 'attachment; filename="hermes-agent-ca.crt"';
         }
 
+        # Supervisor watchdog probe; reveals nothing.
         location = /health {
+            allow all;
             access_log off;
             return 200 "OK\n";
             add_header Content-Type text/plain;
@@ -66,7 +75,7 @@ http {
         location = /ingress/user {
             access_log off;
             default_type application/json;
-            return 200 '{"user":"$http_x_ingress_user","remote_user":"$http_x_remote_user_name","hass_user":"$http_x_hass_user_name"}';
+            return 200 '{"user":"$http_x_ingress_user","remote_user":"$http_x_remote_user_name","hass_user":"$http_x_hass_user_name","role":"$hermes_ingress_role","profile":"$hermes_ingress_profile"}';
         }
     }
 

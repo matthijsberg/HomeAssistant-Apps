@@ -10,10 +10,42 @@ and this project adheres to our **4-Tier Semantic Versioning Specification**:
 
 ---
 
-## [0.108.31] - 2026-11-22
+## [0.111.0] - 2026-11-26
 
-### Security
-- Added `apk upgrade --no-cache` to `Dockerfile` to patch Alpine `musl` / `musl-utils` (`1.2.5-r3` -> `1.2.5-r4`, `CVE-2026-107891`).
+### Features
+- **Unified Layer 0 Physics Constants & Curves (`models/physics.py`):** Centralized startup surge loss (`35%`), hydronic loop/buffer loss (`0.25 kWh_th`), cold-start defrost penalty (smooth ramp from `4.0 °C` to `1.0 °C`, min `0.35 kWh_el`), and LWT-COP degradation (`9%` per `+1 K` room boost) as the single source of truth shared across lockout economics, space heating, and DHW policies.
+- **Physics-Driven Space Heating / CV Planner (`layer3_scheduling/space_heating_policy.py`, `models/canonical.py`, `api/routes_forecast.py`):** Models Daikin `[1.9.1]` SG3 with its real comfort ceiling (`number.hc_mode_preset_heating_comfort`) and start hysteresis (`0.4 °C`), strips no-op SG3 slots (`< 0.10 kW`), accounts for startup power, ongoing/cold-start defrosts, and LWT-COP drop in `evaluate()` (minimum `€0.12` net saving), differentiates SG4-DHW (breaks Madoka thermo-ON latch) vs autonomous SG2-DHW (preserves latch), removes artificial soft-threshold / `€0.50` cliff penalties, and generates accurate `decision_explanation` text directly from outdoor temperature and physics.
+- **Contiguous DHW Run Evaluator & Net-Saving Gate (`layer3_scheduling/dhw_policy.py`, `layer3_scheduling/dhw_policy_adapter.py`, `layer4_control/dhw_run_supervisor.py`):** Replaces quarter-slot ranking and static `5%` standby factors with `_eval_contiguous_run()` using time-dependent standby losses and physical CV interruption cost (naturally `€0.00` in summer or below modulation floor), restricts `_post_50_boost_ref` strictly to already-running cycles, enforces a counterfactual net-saving gate on all economic `BOOST`/`ADVANCE` proposals, computes dynamic peak-preheat targets instead of hardcoded `55 °C`, and enforces the planned target contract in `DhwRunSupervisor`.
+- **Peak Detection, Lockout Economics & Context Propagation (`layer3_scheduling/peak_detection.py`, `layer3_scheduling/lockout_economics.py`, `layer3_scheduling/central_planner.py`, `api/context.py`):** Confines hard peak lockouts strictly to `06:00–11:00` and `16:00–22:00`, strips hard lockouts from `Quality.FORECAST` slots prior to CV planning, computes true marginal recovery costs (`cost(base + recovery) - cost(base)` without PV double-counting), and passes live `[1.9.1]` comfort setpoint, `initial_cv_running`, split forced/autonomous DHW slots, and `suppressed_forced_slots` into planning.
+
+### Bug Fixes
+- **Layer 4 Gatekeepers, P1P2 Echo & Break-Before-Make Hardening (`layer4_control/preflight/heating_gatekeeper.py`, `dhw_gatekeeper.py`, `coordinator.py`, `daemon.py`, `integrations/homeassistant/client.py`):** Removed rogue `HeatingGatekeeper` SG3 `PREHEAT` (Layer 3 is sole owner) while guarding `[1.9.1]` ceiling, approaching SG4-DHW (`< 30 min`), and disabled CV; added `is_dhw_enabled` check ("uit = uit"), pre-arming gate check (eliminates 1-min SG4 flapping), and `EMERGENCY` routing via `DHW_SUPERVISOR`; decoupled SG relay vs slow P1P2 echo confirmation (stepped polling up to `6 s`) so `record_hems_dispatch()` prevents false manual overrides; added `verify_cv_off=True` break-before-make confirmation (`5 s`) before SG4; fixed `cur_lockout_mins` SG4→SG1 bleed, SG3-hold release at `[1.9.1]` ceiling, deduplicated `dhw_setpoint_anomaly` (6h cooldown, `42–58 °C`), and gated `maybe_run_daily_retrain()` completion strictly on `status == "success"`.
+- **Unified Physics Regression Suite (`tests/unit/test_unified_physics_regressions.py`):** Added end-to-end regression coverage for Incidents A–E plus summer solar and negative-EPEX regimes (387 tests green).
+
+## [0.110.2] - 2026-11-24
+
+### Bug Fixes
+- **Hydraulic CV-Master Interlock during `SG4` (`forced_on` / `max_on`) (`integrations/daikin_altherma/interlocks.py`, `integrations/daikin_altherma/actuator.py`, `integrations/homeassistant/client.py`, `daemon.py`):** Re-enabled break-before-make isolation of `switch.hc_mode_altherma_on` exclusively during `SG4` DHW runs (turns CV master OFF before asserting `Geforceerd aan`, aborts `SG4` if CV isolation fails, releases `SG4` before restoring CV master ON, and re-arms `CV_FORCED_OFF_KEY` if P1P2 confirmation drops). Prevents Daikin from firing the 2–9 kW internal backup heater (BUH) on space heating whenever DHW balancing flips back to CV under `SG4`. `SG1`/`SG2`/`SG3` remain strictly relay-only (0 P1P2 writes), user-initiated CV shutdowns ("uit = uit") are preserved via `CV_FORCED_OFF_KEY` ownership, and the existing HA dead-man automation (`openhems_dispatch_deadman`) provides failsafe restoration.
+
+## [0.110.1] - 2026-11-24
+
+### Bug Fixes
+- **Single Source of Truth CV COP for UA Calibration (`models/physics.py`, `layer2_calibration/learned_forecaster.py`, `layer3_scheduling/space_heating_policy.py`):** Moved the measured seasonal CV COP curve (`-2 °C -> 2.42`, `+2 °C -> 2.64`, `+6 °C -> 3.56`, `+10 °C -> 4.52`, `+14 °C -> 5.48`, defrost included) to Layer 0 (`models/physics.py:calculate_measured_cv_cop`) and switched `learned_forecaster.py` UA calibration from `calculate_carnot_cop(eta=0.48)` (+31% to +64% too optimistic) to `calculate_measured_cv_cop`, eliminating systematic upward drift of `building.ua_base_w_per_k`.
+
+## [0.110.0] - 2026-11-24
+
+### Features
+- **Hard CV Comfort Gate before Peak Lockout (`layer3_scheduling/lockout_economics.py`):** Blocks `forced_off` (SG1) when room temperature at lockout start is already below `setpoint - 0.2 °C` (new lockouts) or when the 2R1C simulation drops below `setpoint - 0.5 °C` during the block.
+- **Finish-First DHW Gate before Peak Lockout (`layer3_scheduling/central_planner.py`, `layer4_control/lockout_guard.py`, `daemon.py`):** When an active DHW run is in progress (or boiler is below `42.0 °C`), SG1 is deferred so DHW completes cleanly to setpoint/comfort first; immediately afterwards, Open HEMS re-checks CV comfort and engages `forced_off` for the remainder of the peak window only if room comfort and economics allow.
+- **Cold-Weather Recovery Headroom Gate (`layer3_scheduling/lockout_economics.py`):** Automatically degrades hard lockouts to `advised_off` (run-through) when post-peak baseline heat loss already consumes `>= 85%` of net heat-pump thermal capacity (preventing unrecoverable thermal deficits during frost).
+- **Realistic Cold-Start Defrost Penalty & Sharper Rebound (`layer3_scheduling/lockout_economics.py`):** Adds an empirical extra cold-start defrost penalty (`>= 0.35 kWh`) when restarting at `T_out <= 2.0 °C`, raises hydronic loop reheat & surge loss fractions, and sharpens rebound decay (`tau = 1.0 h`) so immediate post-peak tariffs are accurately weighted.
+
+## [0.109.0] - 2026-11-23
+
+### Features
+- **Dynamic Empirical Temp-vs-Power & Defrost Model (`layer2_calibration/temp_power_model.py`):** Self-learning 2 °C outdoor-temperature curve (`p10` modulation floor, `p50` steady power, `p90` startup/post-defrost surge, plus 1-minute empirical defrost frequency & recovery surge kWh) fitted automatically from `openhems` InfluxDB telemetry during `retrain_from_openhems()`, removing hardcoded frost power caps.
+- **Solid A/B Spitsblok Cost Calculator with Percentage Gate (`layer3_scheduling/lockout_economics.py`):** Replaces the static 0.75 kW / €0.05 heuristic with a conservation-of-energy counterfactual comparing `forced_off` + cold-start rebound + post-peak COP/defrosts against running through (`advised_off` / SG2) including peak defrosts. Stops only when net saving exceeds `peak_lockout.min_saving_pct` (default `10.0%`, easily adjustable via `/api/settings` or `heatpump_config.json`).
+- **Generic External HA Override Detection & Full-Window Suppression (`layer4_control/manual_override.py`):** Automatically detects when the Smart Grid mode (`input_select.warmtepomp_smart_grid_modus` or relays S10S/S11S) is changed outside Open HEMS in Home Assistant for ANY mode (`forced_off`, `advised_on`, `forced_on`, `max_on`, `normal`). Suppresses the overridden mode across both Layer 3 (`CentralPlanner`) and Layer 4 (`daemon.py`) for the entire planned window (for `forced_off`: the full macro peak cluster so no second block is planned later that evening), persisted across restarts in `open_hems_dispatch_state.json`.
 
 ## [0.108.23] - 2026-11-09
 

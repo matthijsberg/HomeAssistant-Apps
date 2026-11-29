@@ -53,6 +53,23 @@ configuration:
       When the API server is enabled, surrounding whitespace is ignored and the remaining value must
       contain at least 16 printable ASCII characters, cannot be a common placeholder, and cannot
       contain a single-quote or backslash character or dotenv interpolation syntax.
+  enable_claude_code:
+    name: Claude Code CLI
+    description: >-
+      Install Anthropic's Claude Code CLI (`claude`, latest, self-updating) so Hermes can delegate
+      coding tasks to it. It runs as the unprivileged user `coder`, only inside the coding agent
+      directories. Log in once from the terminal with `claude`, or set
+      CODING_AGENT_CLAUDE_CODE_OAUTH_TOKEN / CODING_AGENT_ANTHROPIC_API_KEY in Hermes .env Variables.
+  enable_antigravity:
+    name: Antigravity CLI
+    description: >-
+      Install Google's Antigravity CLI (`agy`, latest, self-updating). Runs as the unprivileged user
+      `coder`, only inside the coding agent directories. Log in once from the terminal with `agy`.
+  coding_agent_dirs:
+    name: Coding Agent Directories
+    description: >-
+      Directories Claude Code and Antigravity may read and write (below /config, /share or /media).
+      Everything else in those folders, plus the App's own data, stays closed to them.
   env_vars:
     name: Hermes .env Variables
     description: >-
@@ -117,7 +134,7 @@ configuration:
   enable_periodic_backups:
     name: Enable Periodic Backups
     description: >-
-      Automatically create periodic archive backups for each active profile in the Home Assistant shared /backup/hermes folder.
+      Automatically create periodic archive backups for each active profile in /share/hermes/backups (outside the App, kept on uninstall).
   periodic_backup_interval_hours:
     name: Periodic Backup Interval (Hours)
     description: >-
@@ -125,4 +142,4 @@ configuration:
   periodic_backup_keep_count:
     name: Backup Retention Count
     description: >-
-      Number of recent profile backups to retain per profile in /backup/hermes before pruning older ones (default 7).
+      Number of recent profile backups to retain per profile in /share/hermes/backups before pruning older ones (default 7).

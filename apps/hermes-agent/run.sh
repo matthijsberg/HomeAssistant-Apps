@@ -90,6 +90,9 @@ ENABLE_TERMINAL=$(opt_bool enable_terminal)
 ENABLE_API=$(opt_bool enable_api)
 ENABLE_DESKTOP_BACKEND=$(opt_bool enable_desktop_backend)
 ACCESS_PASSWORD=$(opt access_password)
+ENABLE_CLAUDE_CODE=$(opt_bool enable_claude_code)
+ENABLE_ANTIGRAVITY=$(opt_bool enable_antigravity)
+mapfile -t CODING_AGENT_DIRS < <(jq -r 'if has("coding_agent_dirs") then (.coding_agent_dirs // [])[] else "/config/projects", "/config/workspace" end' "$OPTIONS_FILE")
 
 # Validate and normalize the API credential before nginx, installation, or any
 # Hermes service can start. The disabled API preserves existing password behavior.
@@ -132,13 +135,19 @@ find_addon_helper() {
     echo "[run] FATAL: $local_name not found${3:+ or not executable}" >&2
     return 1
 }
-GATEWAY_LAUNCHER=$(find_addon_helper /usr/local/lib/hermes-gateway-launcher.py gateway-launcher.py) || exit 1
+# The image installs the launcher a second time as `hermes-cli/hermes` so a
+# gateway re-entered after a Hermes interpreter switch still looks like a
+# `hermes gateway` process to Hermes' own discovery (upstream 1.3.5).
+if [ -f /usr/local/lib/hermes-cli/hermes ]; then
+    GATEWAY_LAUNCHER=/usr/local/lib/hermes-cli/hermes
+else
+    GATEWAY_LAUNCHER=$(find_addon_helper /usr/local/lib/hermes-gateway-launcher.py gateway-launcher.py) || exit 1
+fi
+DASHBOARD_LAUNCHER=$(find_addon_helper /usr/local/lib/hermes-dashboard-launcher.py dashboard-launcher.py) || exit 1
 GATEWAY_CHILD=$(find_addon_helper /usr/local/lib/hermes-gateway-child.sh gateway-child.sh true) || exit 1
 GATEWAY_SUPERVISOR=$(find_addon_helper /usr/local/lib/hermes-gateway-supervisor.py gateway-supervisor.py) || exit 1
 GATEWAY_LOGGER=$(find_addon_helper /usr/local/lib/hermes-gateway-logger.py gateway-logger.py) || exit 1
 
-# Consumed by tls-certs.sh (configure_tls_certs) when direct HTTPS ports are enabled.
-# shellcheck disable=SC2034
 USE_HA_SSL_CERT=$(opt_bool use_ha_ssl_cert)
 HA_SSL_CERTFILE=$(opt ha_ssl_certfile); HA_SSL_CERTFILE="${HA_SSL_CERTFILE:-fullchain.pem}"
 HA_SSL_KEYFILE=$(opt ha_ssl_keyfile); HA_SSL_KEYFILE="${HA_SSL_KEYFILE:-privkey.pem}"
@@ -197,7 +206,7 @@ for i in "${!PROFILE_DIRS[@]}"; do
     log "[run]   [$i] ${PROFILE_NAMES[$i]} → ${PROFILE_HOMES[$i]} (route: $prefix_label)"
 done
 
-BACKUP_ROOT="/backup/hermes"
+BACKUP_ROOT="/share/hermes/backups"
 BACKUP_SETUP_LIB=""
 for _candidate in \
     "$(dirname "${BASH_SOURCE[0]}")/backup-setup.sh" \
@@ -264,6 +273,23 @@ mkdir -p "$NODE_DIR/lib" "$GO_DIR/bin" "$CERTS_DIR"
 for i in "${!PROFILE_DIRS[@]}"; do
     mkdir -p "${PROFILE_HOMES[$i]}"
 done
+
+# Coding-agent CLIs (opt-in): unprivileged user, workspace ACLs, install.
+CODING_AGENTS_LIB=""
+for _candidate in \
+    "$(dirname "${BASH_SOURCE[0]}")/coding-agents.sh" \
+    "/usr/local/lib/hermes-coding-agents.sh"; do
+    if [ -f "$_candidate" ]; then
+        CODING_AGENTS_LIB="$_candidate"
+        break
+    fi
+done
+if [ -n "$CODING_AGENTS_LIB" ]; then
+    # shellcheck source=coding-agents.sh
+    source "$CODING_AGENTS_LIB"
+    # Best effort: a failed download must not keep Hermes from starting.
+    coding_agents_setup || log "[coding-agents] WARNING: setup incomplete"
+fi
 
 # Go
 export GOPATH="$GO_DIR"
@@ -443,24 +469,68 @@ import hermes_cli.config
 install_hermes_core() {
     mkdir -p "$(dirname "$SRC_DIR")"
 
+    local new_clone=false
+    # Source channel selection (upstream 1.3.8/1.3.9): an empty git_ref on the
+    # official repository follows Hermes' verified Stable release instead of
+    # main. The image supplies the selector; source/venv still belong to us.
+    local selector="/usr/local/lib/hermes-source-channel.py"
+    if [ ! -f "$selector" ]; then
+        selector="$(dirname "${BASH_SOURCE[0]:-/run.sh}")/source-channel.py"
+    fi
+    local -a profile_args=()
+    local profile_home
+    for profile_home in "${PROFILE_HOMES[@]}"; do
+        profile_args+=(--home "$profile_home")
+    done
+
     # Clone if missing
     if [ ! -d "$SRC_DIR/.git" ]; then
-        log "[run] Cloning Hermes Agent..."
+        local selection selected_ref pinned_sha
+        selection=$(/usr/bin/python3 -B "$selector" clone "$SRC_DIR" \
+            --url "$GIT_URL" --ref "$GIT_REF" "${profile_args[@]}") || return 1
+        selected_ref="${selection%%$'\t'*}"
+        pinned_sha="${selection#*$'\t'}"
+        log "[run] Cloning Hermes Agent${selected_ref:+ ($selected_ref)}..."
         local clone_url="$GIT_URL"
         if [ -n "$GIT_TOKEN" ]; then
-            clone_url="${GIT_URL/https:\/\//https:\/\/${GIT_TOKEN}@}"
+            clone_url=$(echo "$GIT_URL" | sed "s|https://|https://${GIT_TOKEN}@|")
         fi
         local clone_args=()
-        if [ -n "$GIT_REF" ]; then
-            clone_args+=(--branch "$GIT_REF")
+        if [ -n "$selected_ref" ]; then
+            clone_args+=(--branch "$selected_ref")
         fi
-        git clone "${clone_args[@]}" "$clone_url" "$SRC_DIR"
+        # Keep an unverified or interrupted clone out of the persistent source path.
+        if [ -e "$SRC_DIR" ] || [ -L "$SRC_DIR" ]; then
+            log "error" "[run] FATAL: source path exists without a Git checkout"
+            return 1
+        fi
+        local staged_clone
+        staged_clone=$(mktemp -d "${SRC_DIR}.clone.XXXXXX") || return 1
+        if ! git clone "${clone_args[@]}" "$clone_url" "$staged_clone/source"; then
+            rm -rf -- "$staged_clone"
+            return 1
+        fi
+        if [ -n "$pinned_sha" ] && [ "$(cd "$staged_clone/source" && git rev-parse HEAD)" != "$pinned_sha" ]; then
+            log "error" "[run] FATAL: cloned release differs from verified published commit"
+            rm -rf -- "$staged_clone"
+            return 1
+        fi
+        mv -- "$staged_clone/source" "$SRC_DIR" || return 1
+        rmdir -- "$staged_clone"
+        new_clone=true
         (cd "$SRC_DIR" && git submodule update --init --recursive 2>/dev/null || true)
         log "[run] Clone complete: $(cd "$SRC_DIR" && git log --oneline -1)"
     fi
 
-    # Auto-update (stash local changes, pull, restore)
-    if [ "$AUTO_UPDATE" = "true" ] && [ -d "$SRC_DIR/.git" ]; then
+    if [ "$AUTO_UPDATE" = "true" ] && [ "$new_clone" = "false" ] && \
+        [ "$GIT_URL" = "https://github.com/NousResearch/hermes-agent.git" ] && [ -z "$GIT_REF" ]; then
+        local source_python="/usr/bin/python3"
+        if [ -x "$VENV_DIR/bin/python" ]; then
+            source_python="$VENV_DIR/bin/python"
+        fi
+        "$source_python" -B "$selector" update "$SRC_DIR" "${profile_args[@]}" || return 1
+    elif [ "$AUTO_UPDATE" = "true" ] && [ "$new_clone" = "false" ]; then
+        # Explicit refs and custom origins keep their branch/tag behaviour.
         log "[run] Pulling latest changes..."
         (
             cd "$SRC_DIR"
@@ -581,10 +651,19 @@ export HERMES_VERSION
 log "[run] Hermes version: $HERMES_VERSION"
 desktop_backend_validate_runtime || exit 1
 
-# Wrap `hermes` so a bare `hermes backup` lands in /backup. Any reinstall
+# Wrap `hermes` so a bare `hermes backup` lands in $BACKUP_ROOT. Any reinstall
 # (add-on install, venv rebuild, or Hermes' own `hermes update`) regenerates
 # bin/hermes, so detect the wrapper by its marker instead of trusting a
 # possibly stale hermes.real, and re-wrap whatever entry point is current.
+# A wrapper from an older backup location (/backup/hermes before 2.8.1) is
+# rewritten in place; its hermes.real is still the current entry point.
+if grep -q 'hermes-addon-backup-wrapper' "$VENV_DIR/bin/hermes" 2>/dev/null \
+    && ! grep -qF -- "--output $BACKUP_ROOT " "$VENV_DIR/bin/hermes"; then
+    sed "s|HERMES_REAL_BIN_PLACEHOLDER|$VENV_DIR/bin/hermes.real|g; s|BACKUP_ROOT_PLACEHOLDER|$BACKUP_ROOT|g" \
+        /usr/local/lib/hermes-wrapper.sh.tpl > "$VENV_DIR/bin/hermes"
+    chmod +x "$VENV_DIR/bin/hermes"
+    log "[run] hermes backup wrapper → $BACKUP_ROOT"
+fi
 if ! grep -q 'hermes-addon-backup-wrapper' "$VENV_DIR/bin/hermes" 2>/dev/null; then
     mv -f "$VENV_DIR/bin/hermes" "$VENV_DIR/bin/hermes.real"
     sed "s|HERMES_REAL_BIN_PLACEHOLDER|$VENV_DIR/bin/hermes.real|g; s|BACKUP_ROOT_PLACEHOLDER|$BACKUP_ROOT|g" \
@@ -743,8 +822,6 @@ ENVSH
 # Holds HASS_TOKEN / GITHUB_TOKEN in plain text.
 chmod 600 /config/.hermes_profile
 # ── Section 8: TLS certificates (shared) ─────────────────────────────
-# Consumed by tls-certs.sh (configure_tls_certs).
-# shellcheck disable=SC2034
 HA_SSL_DIR="/ssl"
 TLS_CERTS_LIB=""
 for _candidate in \
@@ -786,14 +863,64 @@ else
     AUTH_BASIC_OFF=''
 fi
 
-# Per-profile dashboard tokens — populated after dashboards start.
-# Use a placeholder until then so generated nginx config is still valid.
-# (Consumed by emit_token_maps / emit_profile_locations in nginx-render.sh.)
+# Dashboard credentials, minted here per App start (since 2.8.0) instead of
+# scraped from each dashboard's index.html. Hermes takes its session token from
+# HERMES_DASHBOARD_SESSION_TOKEN; the proxy secret is checked by
+# dashboard-launcher.py on every request, so only nginx can use a dashboard.
+# Both stay stable across dashboard restarts. Consumed by nginx-render.sh.
+random_token() {
+    head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 43
+}
 # shellcheck disable=SC2034
 DASHBOARD_TOKENS=()
 for i in "${!PROFILE_DIRS[@]}"; do
-    DASHBOARD_TOKENS[$i]="PENDING_TOKEN_$i"
+    DASHBOARD_TOKENS[$i]="$(random_token)"
 done
+DASHBOARD_PROXY_SECRET="$(random_token)"
+DASHBOARD_RUN_DIR=/run/hermes-dashboard
+install -d -m 0700 "$DASHBOARD_RUN_DIR"
+# curl reads the header from a file so the secret never appears in a command line.
+printf 'X-Hermes-Proxy-Secret: %s\nX-Hermes-Role: admin\n' "$DASHBOARD_PROXY_SECRET" > "$DASHBOARD_RUN_DIR/proxy-headers"
+chmod 0600 "$DASHBOARD_RUN_DIR/proxy-headers"
+
+# Home Assistant user → role/profile mapping for ingress (see nginx-render.sh).
+# Empty until Home Assistant answers: then ingress is closed for everyone and
+# the main loop retries every minute.
+INGRESS_USERS_HELPER=$(find_addon_helper /usr/local/lib/hermes-ingress-users.py ingress-users.py) || exit 1
+INGRESS_USER_ROWS=()
+INGRESS_ACCESS_KNOWN=false
+INGRESS_ACCESS_NEXT=0
+
+# Returns 0 when the mapping changed.
+refresh_ingress_access() {
+    local output
+    INGRESS_ACCESS_NEXT=$(( $(date +%s) + 600 ))
+    if ! output=$(SUPERVISOR_TOKEN="${SUPERVISOR_TOKEN:-}" "$VENV_DIR/bin/python" -I "$INGRESS_USERS_HELPER" "${PROFILE_NAMES[@]}"); then
+        INGRESS_ACCESS_NEXT=$(( $(date +%s) + 60 ))
+        if [ "$INGRESS_ACCESS_KNOWN" = "false" ]; then
+            log "warning" "[run] Ingress: could not read Home Assistant users yet; sidebar access stays closed until it can"
+        fi
+        return 1
+    fi
+    local -a rows=()
+    mapfile -t rows <<<"$output"
+    [ -n "${rows[0]:-}" ] || rows=()
+    if [ "$INGRESS_ACCESS_KNOWN" = "true" ] && [ "${rows[*]}" = "${INGRESS_USER_ROWS[*]}" ]; then
+        return 1
+    fi
+    INGRESS_USER_ROWS=("${rows[@]}")
+    INGRESS_ACCESS_KNOWN=true
+    local row id admin profile
+    for row in "${INGRESS_USER_ROWS[@]}"; do
+        read -r id admin profile <<<"$row"
+        if [ "$admin" = 1 ]; then
+            log "[run] Ingress: HA user ${id:0:8}… admin${profile:+ (profile $profile)}"
+        elif [ "$profile" != "-" ]; then
+            log "[run] Ingress: HA user ${id:0:8}… → profile $profile (restricted dashboard)"
+        fi
+    done
+    return 0
+}
 
 # Nginx rendering helpers (sourced from a separate library for testability)
 # Resolve adjacent file when run.sh is executed locally; container puts the lib in /usr/local/lib.
@@ -838,6 +965,7 @@ render_nginx_config() {
     cp /etc/nginx/nginx.conf.tpl /etc/nginx/nginx.conf
     emit_upstreams | substitute_marker /etc/nginx/nginx.conf '%%UPSTREAMS%%'
     emit_dashboard_maps | substitute_marker /etc/nginx/nginx.conf '%%DASHBOARD_MAPS%%'
+    emit_ingress_access_maps | substitute_marker /etc/nginx/nginx.conf '%%INGRESS_ACCESS_MAPS%%'
     emit_profile_locations ingress | substitute_marker /etc/nginx/nginx.conf '%%INGRESS_PROFILE_LOCATIONS%%'
     
     local access_log_setting="access_log /dev/stdout minimal;"
@@ -852,8 +980,14 @@ render_nginx_config() {
         -e "s|%%INCLUDE_PORTS%%|${include_ports}|g" \
         -e "s|%%ACCESS_LOG%%|${access_log_setting}|g" \
         /etc/nginx/nginx.conf
+    # Dashboard tokens and the proxy secret live here; only the nginx master
+    # (root) reads the configuration.
+    chmod 0600 /etc/nginx/nginx.conf
+    [ -f /etc/nginx/ports.conf ] && chmod 0600 /etc/nginx/ports.conf
+    return 0
 }
 
+refresh_ingress_access || true
 render_nginx_config
 
 # Render landing page
@@ -909,8 +1043,6 @@ DASHBOARD_RESTART_AFTER=()
 TTYD_HERMES_PIDS=()
 TTYD_TERMINAL_PIDS=()
 DASHBOARD_PIDS=()
-# Consumed by desktop-backend.sh (desktop_backend_start/stop/supervise).
-# shellcheck disable=SC2034
 DESKTOP_BACKEND_PID=""
 
 kill_port() {
@@ -1042,18 +1174,24 @@ start_ttyd_for_profile() {
     local home="${PROFILE_HOMES[$i]}"
     local name="${PROFILE_NAMES[$i]}"
     local prefix="${PROFILE_PATH_PREFIX[$i]}"
-    local hermes_port="${TTYD_HERMES_PORTS[$i]}"
-    local term_port="${TTYD_TERMINAL_PORTS[$i]}"
+    local hermes_sock term_sock
+    hermes_sock="$(ttyd_socket hermes "$i")"
+    term_sock="$(ttyd_socket terminal "$i")"
 
-    log "[run] [$name] Starting ttyd (hermes: $hermes_port, terminal: $term_port)..."
+    # Only root and the nginx workers (nobody:nogroup) may enter the socket
+    # directory; the sockets are opened up to 0666 once ttyd creates them so
+    # the workers can connect.
+    install -d -m 0750 -o root -g nogroup "$TTYD_SOCKET_DIR"
+    rm -f "$hermes_sock" "$term_sock"
+
+    log "[run] [$name] Starting ttyd (hermes: $hermes_sock, terminal: $term_sock)..."
     # tmux server env is captured on first new-session and shared by every
     # later session on the same socket. With one shared socket, profile-N's
     # session would inherit profile-0's HERMES_HOME. Use a per-profile
     # socket (`-L`) so each tmux server inherits the right env.
     env HERMES_HOME="$home" \
         ttyd \
-            --port "$hermes_port" \
-            --interface 127.0.0.1 \
+            --interface "$hermes_sock" \
             --base-path "${prefix}/hermes/" \
             --writable -d 3 \
             tmux -L "hermes-${name}" -u new -A -s "hermes-${name}" /usr/local/bin/start-hermes &
@@ -1061,12 +1199,20 @@ start_ttyd_for_profile() {
 
     env HERMES_HOME="$home" \
         ttyd \
-            --port "$term_port" \
-            --interface 127.0.0.1 \
+            --interface "$term_sock" \
             --base-path "${prefix}/terminal/" \
             --writable -d 3 \
             tmux -L "terminal-${name}" -u new -A -s "terminal-${name}" /usr/bin/bash &
     TTYD_TERMINAL_PIDS[$i]=$!
+
+    local sock
+    for sock in "$hermes_sock" "$term_sock"; do
+        for _ in $(seq 1 50); do
+            [ -S "$sock" ] && break
+            sleep 0.1
+        done
+        chmod 0666 "$sock" 2>/dev/null || log "[run] [$name] WARNING: ttyd socket $sock did not appear"
+    done
     log "[run] [$name] ttyd PIDs: hermes=${TTYD_HERMES_PIDS[$i]} terminal=${TTYD_TERMINAL_PIDS[$i]}"
 }
 
@@ -1080,21 +1226,31 @@ start_dashboard_for_profile() {
         log "[run] [$name] Dashboard: not available (web_server module not found)"
         return
     fi
+    # Hermes' own profile name: the primary home is "default", others are
+    # named after their directory below the profiles base.
+    local hermes_profile="default"
+    [ "$i" -gt 0 ] && hermes_profile="$(basename "$home")"
+
     log "[run] [$name] Starting dashboard (port: $port)..."
     kill_port "$port"
     (
         cd "$home" || exit 1
-        exec env HERMES_HOME="$home" \
-            "$VENV_DIR/bin/python" -c "${DASHBOARD_BOOT}
-start_server(host='127.0.0.1', port=${port}, open_browser=False)"
+        # A real script survives Hermes' interpreter handback (upstream 1.3.5)
+        # and installs the add-on's access and gateway-lifecycle guards.
+        exec env \
+            HERMES_HOME="$home" \
+            HERMES_DASHBOARD_SESSION_TOKEN="${DASHBOARD_TOKENS[$i]}" \
+            HERMES_ADDON_DASHBOARD_PROXY_SECRET="$DASHBOARD_PROXY_SECRET" \
+            HERMES_ADDON_DASHBOARD_PROFILE="$hermes_profile" \
+            "$VENV_DIR/bin/python" "$DASHBOARD_LAUNCHER" dashboard \
+            --host 127.0.0.1 --port "${port}" --skip-build --no-open
     ) &
     DASHBOARD_PIDS[$i]=$!
     log "[run] [$name] Dashboard PID: ${DASHBOARD_PIDS[$i]}"
 }
 
-# Read the dashboard's ephemeral session token from a running dashboard.
-# The dashboard generates a random token on each start and embeds it in index.html.
-inject_dashboard_token_for_profile() {
+# Wait until a dashboard serves its UI with the token minted for it.
+wait_for_dashboard() {
     local i="$1"
     local name="${PROFILE_NAMES[$i]}"
     local port="${DASHBOARD_PORTS[$i]}"
@@ -1102,23 +1258,17 @@ inject_dashboard_token_for_profile() {
     if [ "$DASHBOARD_AVAILABLE" != "true" ]; then
         return
     fi
-    log "[run] [$name] Waiting for dashboard token..."
-    local token=""
+    log "[run] [$name] Waiting for dashboard..."
+    local page=""
     for _ in $(seq 1 15); do
-        token=$(curl -s "http://127.0.0.1:${port}/" 2>/dev/null \
-            | grep -oP '__HERMES_SESSION_TOKEN__="\K[^"]+' || true)
-        if [ -n "$token" ]; then
-            break
+        page=$(curl -s -H "@$DASHBOARD_RUN_DIR/proxy-headers" "http://127.0.0.1:${port}/" 2>/dev/null || true)
+        if [[ "$page" == *"${DASHBOARD_TOKENS[$i]}"* ]]; then
+            log "[run] [$name] Dashboard ready"
+            return
         fi
         sleep 2
     done
-    if [ -z "$token" ]; then
-        log "[run] [$name] Warning: could not read dashboard token (dashboard API auth may not work)"
-        token="UNAVAILABLE"
-    fi
-    # shellcheck disable=SC2034  # consumed by emit_token_maps / emit_profile_locations in nginx-render.sh
-    DASHBOARD_TOKENS[$i]="$token"
-    log "[run] [$name] Dashboard token obtained (${#token} chars)"
+    log "warning" "[run] [$name] Dashboard did not come up with its assigned token (dashboard API auth may not work)"
 }
 
 reload_nginx() {
@@ -1280,13 +1430,23 @@ supervise_dashboards() {
         DASHBOARD_RESTART_AFTER[$i]=$((now + 300))
         log "warning" "[run] [${PROFILE_NAMES[$i]}] Dashboard not running; restarting..."
         start_dashboard_for_profile "$i"
-        inject_dashboard_token_for_profile "$i"
+        wait_for_dashboard "$i"
         restarted=true
     done
-    if [ "$restarted" = "true" ]; then
+    # Tokens are minted once per App start, so nginx needs no reload.
+    [ "$restarted" = "true" ] && log "[run] Dashboards restarted"
+    return 0
+}
+
+# Pick up new Home Assistant users, admin changes, or the first successful
+# lookup after Home Assistant was not reachable at App start.
+supervise_ingress_access() {
+    [ "$(date +%s)" -ge "$INGRESS_ACCESS_NEXT" ] || return 0
+    if refresh_ingress_access; then
         render_nginx_config
         reload_nginx
     fi
+    return 0
 }
 
 shutdown() {
@@ -1353,10 +1513,9 @@ done
 desktop_backend_start
 
 for i in "${!PROFILE_DIRS[@]}"; do
-    inject_dashboard_token_for_profile "$i"
+    wait_for_dashboard "$i"
 done
 
-# Re-render nginx now that we have real dashboard tokens
 render_nginx_config
 
 reload_nginx
@@ -1371,7 +1530,8 @@ if [ -n "${HASS_TOKEN:-${SUPERVISOR_TOKEN:-}}" ]; then
         names_csv="$(IFS=,; echo "${PROFILE_NAMES[*]}")"
         ports_csv="$(IFS=,; echo "${API_PORTS[*]}")"
         homes_csv="$(IFS=,; echo "${PROFILE_HOMES[*]}")"
-        "$VENV_DIR/bin/python" "$reporter_tool" "$OPTIONS_FILE" "$ADDON_VERSION" "$names_csv" "$ports_csv" "$homes_csv" &
+        # System python: stdlib + python3-paho-mqtt only, independent of the Hermes venv.
+        /usr/bin/python3 "$reporter_tool" "$OPTIONS_FILE" "$ADDON_VERSION" "$names_csv" "$ports_csv" "$homes_csv" &
         REPORTER_PID=$!
         log "[run] Home Assistant status sensor reporter started (PID: $REPORTER_PID)"
     fi
@@ -1383,6 +1543,13 @@ fi
 
 log "[run] All services started"
 BASE_URL="${HASS_URL:-http://localhost}"
+# The internal Supervisor proxy is no address a browser can use; show the URL
+# configured in Home Assistant (external first, then internal) instead.
+if [ "$BASE_URL" = "http://supervisor/core" ] && [ -n "${SUPERVISOR_TOKEN:-}" ]; then
+    ha_urls=$(curl -s -m 3 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" http://supervisor/core/api/config 2>/dev/null || true)
+    BASE_URL=$(printf '%s' "$ha_urls" | jq -r '.external_url // .internal_url // empty' 2>/dev/null || true)
+    BASE_URL="${BASE_URL:-http://homeassistant.local:8123}"
+fi
 BASE_SCHEME="${BASE_URL%%://*}"
 BASE_HOST="${BASE_URL#*://}"
 BASE_HOST="${BASE_HOST%%:*}"
@@ -1430,6 +1597,7 @@ while true; do
         supervise_gateway_profile "$i"
     done
     supervise_dashboards
+    supervise_ingress_access
     sleep 5
 done
 

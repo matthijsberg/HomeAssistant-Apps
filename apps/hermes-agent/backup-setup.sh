@@ -4,14 +4,16 @@
 # Backup storage setup (sourced by run.sh and by tests).
 #
 # Consumes from the caller's environment:
-#   BACKUP_ROOT      HA's shared backup mount (/backup in prod)
+#   BACKUP_ROOT      /share/hermes/backups in prod (since 2.8.1; was /backup/hermes)
 #   PROFILE_HOMES[]  from profile-init.sh's resolve_profiles
 #   PROFILE_NAMES[]  from profile-init.sh's resolve_profiles
 #
 # For each profile, makes "$PROFILE_HOMES[i]/backups" a symlink into
 # "$BACKUP_ROOT/$PROFILE_NAMES[i]" so hermes_cli's existing pre-update
-# backups (which already write to "$HERMES_HOME/backups/") land on HA's
-# shared backup storage for free, with no changes to hermes_cli itself.
+# backups (which already write to "$HERMES_HOME/backups/") land outside the
+# App's own storage, with no changes to hermes_cli itself. /share survives a
+# container rebuild and an App uninstall, and keeps the App away from Home
+# Assistant's own /backup directory.
 # Any files already in a real (non-symlink) backups/ dir are preserved by
 # moving them into the new target before the symlink is created.
 # ─────────────────────────────────────────────────────────────────────
@@ -33,6 +35,11 @@ configure_backup_storage() {
         target="$BACKUP_ROOT/${PROFILE_NAMES[$i]}"
         mkdir -p "$home" "$target"
         if [ -L "$home/backups" ]; then
+            # Repoint links from an older location (e.g. /backup/hermes before 2.8.1).
+            [ "$(readlink "$home/backups")" = "$target" ] && continue
+            rm -f "$home/backups"
+            ln -s "$target" "$home/backups"
+            log "[run] Backups for profile '${PROFILE_NAMES[$i]}' moved → $target"
             continue
         fi
         if [ -d "$home/backups" ]; then

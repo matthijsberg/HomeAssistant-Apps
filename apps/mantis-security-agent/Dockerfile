@@ -1,3 +1,21 @@
+FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm AS gitleaks-builder
+ARG TARGETARCH
+RUN mkdir -p /out && git clone --branch v8.30.1 --depth 1 https://github.com/gitleaks/gitleaks.git /src \
+    && cd /src \
+    && go get \
+        github.com/klauspost/compress@v1.18.7 \
+        golang.org/x/crypto@latest \
+        golang.org/x/sys@latest \
+        golang.org/x/text@latest \
+        github.com/ulikunitz/xz@latest \
+        github.com/nwaples/rardecode/v2@latest \
+    && go mod tidy \
+    && case "${TARGETARCH:-amd64}" in \
+         aarch64) goarch=arm64 ;; \
+         *) goarch="${TARGETARCH:-amd64}" ;; \
+       esac \
+    && CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" go build -ldflags='-s -w -X github.com/zricethezav/gitleaks/v8/version.Version=v8.30.1' -o /out/gitleaks .
+
 FROM debian:bookworm-slim
 
 ENV LANG=C.UTF-8
@@ -19,12 +37,9 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     shellcheck \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Gitleaks (amd64) with SHA-256 verification
-RUN curl -fsSL -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
-    && echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c - \
-    && tar -xz -C /usr/local/bin -f /tmp/gitleaks.tar.gz gitleaks \
-    && rm -f /tmp/gitleaks.tar.gz \
-    && chmod +x /usr/local/bin/gitleaks
+# Copy Gitleaks v8.30.1 built from source with Go 1.27.4 + patched Go modules
+COPY --from=gitleaks-builder /out/gitleaks /usr/local/bin/gitleaks
+RUN chmod +x /usr/local/bin/gitleaks
 
 # Install Hadolint (amd64) with SHA-256 verification
 RUN curl -fsSL -o /usr/local/bin/hadolint https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64 \

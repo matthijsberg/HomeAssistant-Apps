@@ -63,6 +63,7 @@ profile local_hermes_agent flags=(attach_disconnected,mediate_deleted,complain) 
   # credential validation, or nginx templates until the next rebuild.
   deny /run.sh wl,
   deny /usr/local/lib/hermes-* wl,
+  deny /usr/local/lib/hermes-*/** wl,
   deny /usr/local/bin/hermes-* wl,
   deny /etc/nginx/*.tpl wl,
 }

@@ -37,6 +37,16 @@ class DhwGatekeeper:
     ) -> GatekeeperDecision:
         target_c = target_temp_c or self.standard_target_c
 
+        # 0. Tapwatercircuit uitgeschakeld ('uit = uit'): nooit noodopwarming of SG4 activeren
+        if not state.is_dhw_enabled:
+            return GatekeeperDecision(
+                action="IDLE",
+                reason="Tapwatercircuit is uitgeschakeld in Home Assistant; geen SG4-opwarming.",
+                target_mode="normal",
+                target_temp_c=target_c,
+                metrics={"is_dhw_enabled": False},
+            )
+
         # 1. Nood-comfort: Vat onder noodgrens (Priority 1)
         if state.dhw_temp_c < self.emergency_floor_c:
             return GatekeeperDecision(

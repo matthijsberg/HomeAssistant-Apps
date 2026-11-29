@@ -224,7 +224,10 @@ class DhwRunSupervisor:
                 return DhwDispatchDecision("normal", self.elephant_setpoint_c, "cooldown",
                                            "Geen nieuwe geforceerde run: de vorige had geen effect (afkoeltijd)")
             if daikin_first:
-                target = self._default_target(mode)       # the mode decides: forced_on = 50 °C, max_on = 60 °C
+                if slot_target_c is not None:
+                    target = max(self.elephant_setpoint_c, min(self.boost_setpoint_c, float(slot_target_c)))
+                else:
+                    target = self._default_target(mode)
             else:
                 target = float(slot_target_c) if slot_target_c is not None else self._default_target(mode)
             if tank_temp_c >= target - h:

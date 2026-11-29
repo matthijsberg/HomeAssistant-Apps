@@ -2,7 +2,7 @@
 """
 Open HEMS Framework & Management Console
 ========================================
-Version: 0.108.31
+Version: 0.111.0
 Generic Energy Management Platform:
   - Multi-Vector Telemetry & Optimization Daemon
   - Domain Router Dispatch to api/routes_*.py
@@ -40,7 +40,7 @@ from api.secrets_store import (
     CONFIG_FILE, load_json, load_secrets, ensure_framework_defaults
 )
 from integrations.homeassistant.client import (
-    get_ha_client_config, get_ha_states_map, call_ha_service, make_daikin_ha_actuator
+    get_ha_client_config, get_ha_states_map, make_daikin_ha_actuator
 )
 from api.infra_diagnostics import (
     write_hems_annotation, log_technical_error
@@ -54,15 +54,16 @@ from layer3_scheduling.plan_decision_evaluator import (
 )
 from layer3_scheduling.plan_store import PlanStore
 from layer4_control.room_thermostat_buffer import (
-    RoomThermostatBufferController,
     get_room_thermostat_buffer_controller,
 )
-from layer4_control.preflight.models import SubsystemLiveState, LockoutHorizon, GatekeeperDecision
+from layer4_control.preflight.models import SubsystemLiveState
 from layer4_control.preflight.coordinator import PreflightCoordinator
 from layer4_control.dispatch_state import get_dispatch_state
+from layer4_control.manual_override import ManualOverrideManager
+from layer4_control.lockout_guard import evaluate_live_lockout_guard
 from layer4_control.dhw_run_supervisor import DhwRunSupervisor, DHW_FORCE_MODES, normalize_mode
 from layer4_control.dispatch_guard import resolve_current_slot, count_run_minutes_from
-from integrations.daikin_altherma.reader import read_dhw_activity, read_room_climate, room_setpoint_service_call
+from integrations.daikin_altherma.reader import read_dhw_activity, read_room_climate
 from integrations.homeassistant.client import push_ha_state, CV_FORCED_OFF_KEY
 
 GLOBAL_ROOM_BUFFER_CTRL = get_room_thermostat_buffer_controller()
@@ -505,11 +506,13 @@ class HemsBackgroundCollector(threading.Thread):
                     should_run = True
 
         if should_run:
-            self._last_retrain_date = today_str
             res = GLOBAL_MODEL.retrain_from_openhems()
             if GLOBAL_DHW_MODEL:
                 GLOBAL_DHW_MODEL.profile = GLOBAL_DHW_MODEL._load_profile()
-            print(f"[Open HEMS Self-Learning] Daily model retrain completed: {res.get('status')}", flush=True)
+            status = (res or {}).get("status")
+            if status == "success":
+                self._last_retrain_date = today_str
+            print(f"[Open HEMS Self-Learning] Daily model retrain completed: {status}", flush=True)
 
     def _set_room_setpoint(self, setpoint_c: float) -> bool:
         # Strict Relay-Only Mandate: Open HEMS NEVER writes to climate.hc_room_room_heating on the Daikin.
@@ -562,6 +565,50 @@ class HemsBackgroundCollector(threading.Thread):
 
             # 1. Current slot (by timestamp) from a fresh plan, else fail-safe
             cur_slot, stale_reason = resolve_current_slot(plan, now_utc)
+
+            # 1b. External HA override detection (runs BEFORE planning/supervision/actuation)
+            dispatch_st = get_dispatch_state()
+            override_mgr = ManualOverrideManager(dispatch_st)
+            override_event = override_mgr.reconcile_external_state(states_map, plan, cur_slot, now_utc)
+            if override_event is not None:
+                print(f"[Open HEMS Dispatcher] {override_event.reason}", flush=True)
+                if "advised_on" in override_event.suppressed_modes:
+                    dispatch_st.set("sg3_advised_on_started_at", None)
+                if "forced_on" in override_event.suppressed_modes or "max_on" in override_event.suppressed_modes:
+                    DHW_SUPERVISOR.store.clear_in_flight_run()
+                write_hems_annotation(
+                    event_type="manual_override",
+                    title=f"🖐️ Handmatige Override: {override_event.overridden_option} → {override_event.user_option}",
+                    description=override_event.reason,
+                    state_code=override_event.overridden_mode,
+                    power_kw=round(wp_power_val / 1000.0, 2),
+                    target_temp_c=0.0,
+                    savings_eur=0.0,
+                )
+                DecisionAuditLogger.log_decision(
+                    domain="hardware",
+                    decision_type="manual_override_detected",
+                    chosen_mode=override_event.user_option,
+                    target_temp_c=None,
+                    inputs={
+                        "overridden_mode": override_event.overridden_mode,
+                        "overridden_option": override_event.overridden_option,
+                        "suppressed_modes": list(override_event.suppressed_modes),
+                        "user_option": override_event.user_option,
+                        "hold_user_option": override_event.hold_user_option,
+                        "until_iso": override_event.until_iso,
+                    },
+                    reason=f"Handmatige override: {override_event.overridden_option} → {override_event.user_option}",
+                    explanation=override_event.reason,
+                    category="ACTION",
+                )
+                # Refresh canonical plan immediately so Layer 3 & UI reflect the suppression right away
+                try:
+                    plan = ensure_active_canonical_plan(force_refresh=True)
+                    cur_slot, stale_reason = resolve_current_slot(plan, now_utc)
+                except Exception as e_replan:
+                    print(f"[Open HEMS Dispatcher] Replan after manual override failed: {e_replan}", flush=True)
+
             if cur_slot is None:
                 requested_mode = "normal"
                 slot_target = None
@@ -589,11 +636,205 @@ class HemsBackgroundCollector(threading.Thread):
                     except Exception as e_night:
                         print(f"[Open HEMS Dispatcher] Night decision log error: {e_night}", flush=True)
 
+            # Read live room climate, DHW setpoint & current SG1 lockout duration once per tick
+            room_clim = read_room_climate(states_map)
+            t_room_val = room_clim.room_temp_c if room_clim.room_temp_c is not None else 20.0
+            sp_room_val = room_clim.setpoint_c if room_clim.setpoint_c is not None else 20.0
+
+            cur_lockout_mins = 0.0
+            s10_st = states_map.get("switch.warmtepomp_smart_grid_1_s10s", {})
+            s11_st = states_map.get("switch.warmtepomp_smart_grid_2_s11s", {})
+            is_sg1_now = (s10_st.get("state") != "on" and s11_st.get("state") == "on")
+            if is_sg1_now:
+                sg1_started_iso = dispatch_st.get("sg1_lockout_started_at")
+                if not sg1_started_iso:
+                    # Fallback on fresh transition (e.g. SG4 -> SG1 where S11S stayed 'on'):
+                    # use the LATEST of s10/s11 last_changed so prior SG4 DHW duration is never miscounted as SG1.
+                    cand_dts = []
+                    for st_rel in (s10_st, s11_st):
+                        lc_str = st_rel.get("last_changed")
+                        if lc_str:
+                            try:
+                                cand_dts.append(datetime.fromisoformat(lc_str.replace("Z", "+00:00")))
+                            except Exception:
+                                pass
+                    start_dt = max(cand_dts) if cand_dts else now_utc
+                    dispatch_st.set("sg1_lockout_started_at", start_dt.isoformat())
+                    cur_lockout_mins = max(0.0, (now_utc - start_dt).total_seconds() / 60.0)
+                else:
+                    try:
+                        start_dt = datetime.fromisoformat(str(sg1_started_iso).replace("Z", "+00:00"))
+                        cur_lockout_mins = max(0.0, (now_utc - start_dt).total_seconds() / 60.0)
+                    except Exception:
+                        dispatch_st.set("sg1_lockout_started_at", now_utc.isoformat())
+            else:
+                if dispatch_st.get("sg1_lockout_started_at"):
+                    dispatch_st.set("sg1_lockout_started_at", None)
+
+            dhw_cl_temp = states_map.get("climate.hc_dhw_dhw_setpoint", {}).get("attributes", {}).get("temperature")
+            try:
+                live_dhw_sp = float(dhw_cl_temp) if dhw_cl_temp is not None else 50.0
+            except (TypeError, ValueError):
+                live_dhw_sp = 50.0
+            is_dhw_circuit_on = states_map.get("climate.hc_dhw_dhw_setpoint", {}).get("state") != "off"
+
+            sg3_comfort_sp = 21.0
+            st_sg3_sp = states_map.get("number.hc_mode_preset_heating_comfort", {}).get("state")
+            try:
+                if st_sg3_sp not in (None, "unavailable", "unknown"):
+                    val_sg3 = float(st_sg3_sp)
+                    if 18.0 <= val_sg3 <= 24.0:
+                        sg3_comfort_sp = val_sg3
+            except (TypeError, ValueError):
+                pass
+            cv_off_by_hems_live = bool(dispatch_st.get(CV_FORCED_OFF_KEY, False))
+            from integrations.daikin_altherma.reader import DaikinReader
+            is_cv_circuit_on = DaikinReader.is_space_heating_circuit_enabled(states_map, cv_forced_off_by_hems=cv_off_by_hems_live)
+
+            # 2b. Live Peak Lockout Guard (Rules 1 & 2):
+            #     - Finish active/comfort DHW run BEFORE engaging forced_off (SG1)
+            #     - Once DHW completes (or is idle), verify live CV comfort gate before engaging/holding SG1
+            prev_dhw_heating = bool(getattr(self, "_prev_dhw_heating_observed", False))
+            guard = evaluate_live_lockout_guard(
+                requested_mode,
+                is_dhw_enabled=is_dhw_circuit_on,
+                dhw_heating_observed=bool(dhw.compressor_heating_dhw),
+                in_flight_dhw_run=DHW_SUPERVISOR.store.get_in_flight_run(now=now_utc),
+                tank_temp_c=t_live,
+                dhw_setpoint_c=live_dhw_sp,
+                room_temp_c=room_clim.room_temp_c,
+                room_setpoint_c=room_clim.setpoint_c,
+                currently_in_sg1=(cur_lockout_mins > 0.0),
+                prev_dhw_heating_observed=prev_dhw_heating,
+            )
+            self._prev_dhw_heating_observed = bool(dhw.compressor_heating_dhw)
+
+            if guard.trigger_replan:
+                try:
+                    plan = ensure_active_canonical_plan(force_refresh=True)
+                    cur_slot, stale_reason = resolve_current_slot(plan, now_utc)
+                    if cur_slot is not None:
+                        requested_mode = normalize_mode(cur_slot.mode_code)
+                        slot_target = getattr(cur_slot, "target_temp_c", None)
+                        run_minutes = count_run_minutes_from(plan, cur_slot, DHW_FORCE_MODES)
+                    guard = evaluate_live_lockout_guard(
+                        requested_mode,
+                        is_dhw_enabled=is_dhw_circuit_on,
+                        dhw_heating_observed=bool(dhw.compressor_heating_dhw),
+                        in_flight_dhw_run=DHW_SUPERVISOR.store.get_in_flight_run(now=now_utc),
+                        tank_temp_c=t_live,
+                        dhw_setpoint_c=live_dhw_sp,
+                        room_temp_c=room_clim.room_temp_c,
+                        room_setpoint_c=room_clim.setpoint_c,
+                        currently_in_sg1=(cur_lockout_mins > 0.0),
+                        prev_dhw_heating_observed=False,
+                    )
+                except Exception as e_replan_g:
+                    print(f"[Open HEMS Dispatcher] Replan after lockout guard failed: {e_replan_g}", flush=True)
+
+            if guard.deferred:
+                requested_mode = guard.effective_requested_mode
+                guard_key = f"{guard.guard_type}:{cur_slot.time_label if cur_slot is not None else 'none'}"
+                if guard_key != getattr(self, "_last_lockout_guard_key", None):
+                    self._last_lockout_guard_key = guard_key
+                    print(f"[Open HEMS Dispatcher] Lockout Guard ({guard.guard_type}): {guard.reason}", flush=True)
+                    DecisionAuditLogger.log_decision(
+                        domain="heating" if str(guard.guard_type).startswith("cv_") else "dhw",
+                        decision_type=f"lockout_guard_{guard.guard_type}",
+                        chosen_mode=requested_mode,
+                        target_temp_c=slot_target,
+                        inputs={
+                            "guard_type": guard.guard_type,
+                            "tank_temp_c": t_live,
+                            "room_temp_c": room_clim.room_temp_c,
+                            "room_setpoint_c": room_clim.setpoint_c,
+                            "dhw_heating_observed": bool(dhw.compressor_heating_dhw),
+                            "currently_in_sg1": cur_lockout_mins > 0.0,
+                        },
+                        reason=f"Spitsblok-bescherming ({guard.guard_type})",
+                        explanation=guard.reason or "",
+                        category="DECISION",
+                    )
+            else:
+                self._last_lockout_guard_key = None
+
             # 3. DHW run supervision (single owner of the in-flight commitment); settings may change at runtime
             try:
                 DHW_SUPERVISOR.apply_config(load_json(CONFIG_FILE) if CONFIG_FILE.exists() else {})
             except Exception as e_cfg:
                 print(f"[Open HEMS Dispatcher] Supervisor settings not refreshed: {e_cfg}", flush=True)
+            if 42.0 <= live_dhw_sp <= 58.0:
+                DHW_SUPERVISOR.elephant_setpoint_c = live_dhw_sp
+
+            # 3a. Pre-Flight Gatekeeper Pipeline (pure hardware guardrails; runs BEFORE arming new DHW runs)
+            t_out_val = None
+            for o_ent in ("sensor.wittboy_gw2000a_weather_station_gw2000a_outdoor_temperature", "sensor.altherma_outdoor_temperature"):
+                st_o = states_map.get(o_ent, {}).get("state")
+                try:
+                    if st_o not in (None, "unavailable", "unknown"):
+                        t_out_val = float(st_o)
+                        break
+                except (ValueError, TypeError):
+                    pass
+            if t_out_val is None:
+                t_out_val = 10.0
+
+            batt_soc_val = 50.0
+            st_b = states_map.get("sensor.battery_state_of_charge", {}).get("state")
+            try:
+                if st_b not in (None, "unavailable", "unknown"):
+                    batt_soc_val = float(st_b)
+            except (ValueError, TypeError):
+                pass
+
+            subsystem_live_state = SubsystemLiveState(
+                dhw_temp_c=t_live if t_live is not None else live_dhw_sp,
+                outdoor_temp_c=t_out_val,
+                room_temp_c=t_room_val,
+                room_setpoint_c=sp_room_val,
+                battery_soc_pct=batt_soc_val,
+                compressor_dwell_active=False,
+                sg3_comfort_setpoint_c=sg3_comfort_sp,
+                is_space_heating_enabled=is_cv_circuit_on,
+                is_dhw_enabled=is_dhw_circuit_on,
+            )
+
+            dhw_pf = None
+            heat_pf = None
+            in_flight_before = DHW_SUPERVISOR.store.get_in_flight_run(now=now_utc)
+            try:
+                preflight_results = GLOBAL_PREFLIGHT_COORDINATOR.evaluate_all(
+                    subsystem_live_state,
+                    plan,
+                    now=now_utc,
+                    is_heating_active=(wp_power_val > 500 and not dhw.valve_on)
+                )
+                dhw_pf = preflight_results.get("dhw")
+                heat_pf = preflight_results.get("heating")
+
+                # Pre-start DHW Gatekeeper deferral ONLY when no in-flight run is already armed
+                # (prevents 1-minute SG4 flapping on tick 2 when in_flight_action == "continued").
+                if in_flight_before is None and dhw_pf and dhw_pf.is_deferred and requested_mode in DHW_FORCE_MODES:
+                    print(f"[Open HEMS Dispatcher] Pre-Flight DHW DEFER: {dhw_pf.reason}", flush=True)
+                    requested_mode = "normal"
+                    DecisionAuditLogger.log_decision(
+                        domain="dhw",
+                        decision_type="preflight_dhw_defer",
+                        chosen_mode="normal",
+                        target_temp_c=slot_target,
+                        inputs={"tank_temp_c": t_live, "planned_mode": requested_mode, "metrics": dhw_pf.metrics},
+                        reason="Pre-Flight Uitstel Boilervat",
+                        explanation=dhw_pf.reason,
+                        category="DECISION"
+                    )
+                elif dhw_pf and dhw_pf.action == "EMERGENCY" and is_dhw_circuit_on and requested_mode not in DHW_FORCE_MODES:
+                    # Route EMERGENCY cleanly through DHW_SUPERVISOR so in_flight + no_effect_timeout_min remain active!
+                    print(f"[Open HEMS Dispatcher] Pre-Flight DHW EMERGENCY: {dhw_pf.reason}", flush=True)
+                    requested_mode = dhw_pf.target_mode
+                    slot_target = dhw_pf.target_temp_c or live_dhw_sp
+            except Exception as e_pf:
+                print(f"[Open HEMS Dispatcher] Preflight evaluation error: {e_pf}", flush=True)
+
             decision = DHW_SUPERVISOR.decide(
                 requested_mode, slot_target, t_live, now=now_utc, planned_run_minutes=run_minutes,
                 dhw_heating_observed=dhw.compressor_heating_dhw, engine=dhw_engine
@@ -616,143 +857,94 @@ class HemsBackgroundCollector(threading.Thread):
                     category="WARNING" if decision.in_flight_action == "released_no_effect" else "ACTION"
                 )
 
-            # 3b. Pre-Flight Gatekeeper Pipeline (modular multi-subsystem pre-check)
-            room_clim = read_room_climate(states_map)
-            t_room_val = room_clim.room_temp_c if room_clim.room_temp_c is not None else 20.0
-            sp_room_val = room_clim.setpoint_c if room_clim.setpoint_c is not None else 20.0
-            t_out_val = None
-            for o_ent in ("sensor.wittboy_gw2000a_weather_station_gw2000a_outdoor_temperature", "sensor.altherma_outdoor_temperature"):
-                st_o = states_map.get(o_ent, {}).get("state")
-                try:
-                    if st_o not in (None, "unavailable", "unknown"):
-                        t_out_val = float(st_o)
-                        break
-                except (ValueError, TypeError):
-                    pass
-            if t_out_val is None:
-                t_out_val = 10.0
-
-            batt_soc_val = 50.0
-            st_b = states_map.get("sensor.battery_state_of_charge", {}).get("state")
-            try:
-                if st_b not in (None, "unavailable", "unknown"):
-                    batt_soc_val = float(st_b)
-            except (ValueError, TypeError):
-                pass
-
-            subsystem_live_state = SubsystemLiveState(
-                dhw_temp_c=t_live if t_live is not None else 50.0,
-                outdoor_temp_c=t_out_val,
-                room_temp_c=t_room_val,
-                room_setpoint_c=sp_room_val,
-                battery_soc_pct=batt_soc_val,
-                compressor_dwell_active=False
-            )
-
-            try:
-                preflight_results = GLOBAL_PREFLIGHT_COORDINATOR.evaluate_all(
-                    subsystem_live_state,
-                    plan,
-                    now=now_utc,
-                    is_heating_active=(wp_power_val > 500 and not dhw.valve_on)
-                )
-                dhw_pf = preflight_results.get("dhw")
-                heat_pf = preflight_results.get("heating")
-
-                # Gatekeeper enforcement for DHW: deferral when lockout is too close
-                if dhw_pf and dhw_pf.is_deferred and mode_to_execute in DHW_FORCE_MODES:
-                    if not (decision and decision.in_flight_action in ("armed", "rearmed", "upgraded")):
-                        print(f"[Open HEMS Dispatcher] Pre-Flight DHW DEFER: {dhw_pf.reason}", flush=True)
-                        mode_to_execute = "normal"
-                        DecisionAuditLogger.log_decision(
-                            domain="dhw",
-                            decision_type="preflight_dhw_defer",
-                            chosen_mode="normal",
-                            target_temp_c=target_t,
-                            inputs={"tank_temp_c": t_live, "planned_mode": requested_mode, "metrics": dhw_pf.metrics},
-                            reason="Pre-Flight Uitstel Boilervat",
-                            explanation=dhw_pf.reason,
-                            category="DECISION"
-                        )
-                elif dhw_pf and dhw_pf.action == "EMERGENCY" and mode_to_execute not in DHW_FORCE_MODES:
-                    print(f"[Open HEMS Dispatcher] Pre-Flight DHW EMERGENCY: {dhw_pf.reason}", flush=True)
-                    mode_to_execute = dhw_pf.target_mode
-                    target_t = dhw_pf.target_temp_c or 50.0
-
-                # Gatekeeper enforcement for Space Heating: preheat before lockout or defer short run
-                if heat_pf and heat_pf.action == "PREHEAT" and mode_to_execute == "normal" and not dhw.valve_on:
-                    mode_to_execute = "advised_on"
-                    print(f"[Open HEMS Dispatcher] Pre-Flight CV PREHEAT: {heat_pf.reason}", flush=True)
-                elif heat_pf and heat_pf.is_deferred and mode_to_execute == "advised_on":
-                    mode_to_execute = "normal"
-                    print(f"[Open HEMS Dispatcher] Pre-Flight CV DEFER: {heat_pf.reason}", flush=True)
-
-            except Exception as e_pf:
-                print(f"[Open HEMS Dispatcher] Preflight evaluation error: {e_pf}", flush=True)
+            # 3b. Space Heating hardware guardrail enforcement (Layer 3 SpaceHeatingPolicy owns PREHEAT;
+            #     HeatingGatekeeper only vetoes/defers invalid SG3 commands e.g. >= [1.9.1] ceiling or imminent DHW).
+            sg3_vetoed = False
+            if heat_pf and heat_pf.action in ("DEFER", "IDLE", "ISOLATE") and mode_to_execute == "advised_on":
+                mode_to_execute = "normal"
+                sg3_vetoed = True
+                print(f"[Open HEMS Dispatcher] Pre-Flight CV {heat_pf.action}: {heat_pf.reason}", flush=True)
 
             # 3c. SG3 (advised_on / Pre-Heat) Anti-Chatter & Minimum Hold Time (30 min)
-            # Prevents 1-5 minute relay flapping caused by 60s plan re-evaluations or sensor jitter
-            dispatch_st = get_dispatch_state()
+            # Only holds SG3 when room is still below Daikin [1.9.1] ceiling and not vetoed/overridden.
+            active_suppressed_set = {
+                m
+                for s in override_mgr.get_active_suppressions(now_utc)
+                for m in (s.get("suppressed_modes") or [])
+            }
             sg3_started_iso = dispatch_st.get("sg3_advised_on_started_at")
-            if mode_to_execute == "advised_on":
-                if not sg3_started_iso:
+            if "advised_on" in active_suppressed_set or sg3_vetoed or not is_cv_circuit_on:
+                if sg3_started_iso:
+                    dispatch_st.set("sg3_advised_on_started_at", None)
+            elif mode_to_execute == "advised_on":
+                if t_room_val >= sg3_comfort_sp - 0.1:
+                    mode_to_execute = "normal"
+                    if sg3_started_iso:
+                        dispatch_st.set("sg3_advised_on_started_at", None)
+                elif not sg3_started_iso:
                     dispatch_st.set("sg3_advised_on_started_at", now_utc.isoformat())
             elif mode_to_execute == "normal" and sg3_started_iso:
                 try:
                     t_sg3 = datetime.fromisoformat(str(sg3_started_iso).replace("Z", "+00:00"))
                     hold_elapsed_mins = (now_utc - t_sg3).total_seconds() / 60.0
-                    if hold_elapsed_mins < 30.0:
+                    can_hold_sg3 = (
+                        hold_elapsed_mins < 30.0
+                        and t_room_val < sg3_comfort_sp - 0.1
+                        and not (heat_pf and heat_pf.action in ("DEFER", "IDLE", "ISOLATE"))
+                    )
+                    if can_hold_sg3:
                         mode_to_execute = "advised_on"
                     else:
                         dispatch_st.set("sg3_advised_on_started_at", None)
                 except Exception:
                     dispatch_st.set("sg3_advised_on_started_at", None)
-            elif mode_to_execute in ("forced_off", "forced_on", "max_on"):
-                # Safety lockouts or DHW always override and clear SG3 hold
-                dispatch_st.set("sg3_advised_on_started_at", None)
+            else:
+                # Any other mode (forced_off, advised_off, forced_on, max_on) immediately clears SG3 hold
+                if sg3_started_iso:
+                    dispatch_st.set("sg3_advised_on_started_at", None)
 
-            # 4a. Space heating pre-heat: Strict Relay-Only Mandate.
-            # Open HEMS NEVER writes to climate.hc_room_room_heating or switch.hc_mode_altherma_on.
+            # 3d. Enforce active manual override suppressions & user holds before actuation
+            mode_to_execute, ov_reason, is_user_hold = override_mgr.apply_to_dispatch(mode_to_execute, now_utc)
+
+            # 4a. Space heating pre-heat: Strict Relay-Only for climate setpoints.
+            # Open HEMS NEVER writes to climate.hc_room_room_heating or climate.hc_dhw_dhw_setpoint.
             # When mode_to_execute == "advised_on", DaikinActuator switches the Smart Grid relay to
             # "Geadviseerd aan" (SG3: S10S=on, S11S=off).
+            # Exception (Hydraulic DHW Interlock): during SG4 ("forced_on"/"max_on"), DaikinActuator
+            # isolates switch.hc_mode_altherma_on OFF (break-before-make, ownership-tracked via
+            # CV_FORCED_OFF_KEY and protected by the HA dead-man automation) so SG4 never triggers BUH on CV.
             if GLOBAL_ROOM_BUFFER_CTRL.is_buffering:
                 GLOBAL_ROOM_BUFFER_CTRL.request_release(now=now_utc, force=True)
 
             # Watchdog 2: DHW Setpoint Read-Only Monitor (uit = uit: Open HEMS NEVER forces climate.hc_dhw_dhw_setpoint on or writes its setpoint)
-            dhw_cl_temp = states_map.get("climate.hc_dhw_dhw_setpoint", {}).get("attributes", {}).get("temperature")
-
-            # User Mandate: Strict Relay-Only Policy for DHW. Open HEMS NEVER writes to climate.hc_dhw_dhw_setpoint.
+            # Deduplicated with 6h cooldown and only alerts when outside safe physical bounds [42, 58] C.
             if dhw_cl_temp is not None:
                 try:
-                    cfg_dhw = load_json(CONFIG_FILE).get("dhw_boiler", {})
-                    expected_sp = float(cfg_dhw.get("fallback_setpoint_temp", 48.0))
-                    if abs(float(dhw_cl_temp) - expected_sp) > 0.5:
-                        log_technical_error(
-                            domain="hardware",
-                            event_type="dhw_setpoint_anomaly",
-                            reason="⚠️ Boilervat Thermostaat Setpoint Afwijking",
-                            explanation=f"Boilervat thermostaat staat op {dhw_cl_temp}°C i.p.v. {expected_sp}°C. Open HEMS raakt dit setpoint niet softwarematig aan (relais-only beleid).",
-                            inputs={"setpoint": dhw_cl_temp, "expected": expected_sp},
-                            category="WARNING"
-                        )
+                    dhw_sp_f = float(dhw_cl_temp)
+                    if dhw_sp_f < 42.0 or dhw_sp_f > 58.0:
+                        anom_key = (round(dhw_sp_f, 1), 42.0, 58.0)
+                        last_anom = getattr(self, "_last_dhw_sp_anomaly", None)
+                        last_anom_ts = getattr(self, "_last_dhw_sp_anomaly_ts", None)
+                        if last_anom != anom_key or last_anom_ts is None or (now_utc - last_anom_ts).total_seconds() >= 6 * 3600:
+                            self._last_dhw_sp_anomaly = anom_key
+                            self._last_dhw_sp_anomaly_ts = now_utc
+                            log_technical_error(
+                                domain="hardware",
+                                event_type="dhw_setpoint_anomaly",
+                                reason="⚠️ Boilervat Thermostaat Setpoint Buiten Veilige Band",
+                                explanation=f"Boilervat thermostaat staat op {dhw_sp_f:.1f}°C (buiten 42–58°C). Open HEMS raakt dit setpoint niet softwarematig aan (relais-only beleid).",
+                                inputs={"setpoint": dhw_sp_f, "safe_min": 42.0, "safe_max": 58.0},
+                                category="WARNING"
+                            )
                 except (ValueError, TypeError):
                     pass
 
-            # Continuous lockout duration (SG1 = S10S off, S11S on)
-            cur_lockout_mins = 0.0
-            s10_st = states_map.get("switch.warmtepomp_smart_grid_1_s10s", {})
-            s11_st = states_map.get("switch.warmtepomp_smart_grid_2_s11s", {})
-            if s10_st.get("state") != "on" and s11_st.get("state") == "on":
-                lc_str = s11_st.get("last_changed")
-                if lc_str:
-                    try:
-                        lc_dt = datetime.fromisoformat(lc_str.replace("Z", "+00:00"))
-                        cur_lockout_mins = max(0.0, (now_utc - lc_dt).total_seconds() / 60.0)
-                    except Exception:
-                        pass
-
-            # 5. Actuate (CV master ownership persisted in dispatch state)
-            actuator = make_daikin_ha_actuator(states_map=states_map, dispatch_state=get_dispatch_state())
+            # 5. Actuate (CV master ownership persisted in dispatch state; break-before-make CV-OFF verification enabled live)
+            actuator = make_daikin_ha_actuator(
+                states_map=states_map,
+                dispatch_state=get_dispatch_state(),
+                verify_cv_off=True,
+            )
             res = actuator.execute_mode(
                 requested_mode=mode_to_execute,
                 current_cv_switch_state=(dhw.cv_master_on is True),
@@ -779,29 +971,56 @@ class HemsBackgroundCollector(threading.Thread):
             else:
                 writes = list(getattr(actuator, "ha_writes", []))
                 if writes:
-                    time.sleep(0.5)
-                    fresh_states = get_ha_states_map()
-                    unconfirmed = [
-                        f"{eid} (doel '{want}', is '{fresh_states.get(eid, {}).get('state')}')"
-                        for eid, want in writes
-                        if eid.split(".")[0] in ("input_select", "switch") and fresh_states.get(eid, {}).get("state") != want
+                    sg_writes = [
+                        (eid, want) for eid, want in writes
+                        if eid.startswith("input_select.") or "smart_grid" in eid
                     ]
-                    if unconfirmed:
-                        # P1P2 bus entities (e.g. switch.hc_mode_altherma_on) can take 1.5-2.5s to echo state back
-                        time.sleep(2.0)
-                        fresh_states = get_ha_states_map()
-                        unconfirmed = [
+                    p1p2_writes = [
+                        (eid, want) for eid, want in writes
+                        if (eid, want) not in sg_writes and eid.split(".")[0] in ("input_select", "switch")
+                    ]
+                    fresh_states = states_map
+                    sg_unconfirmed: List[str] = []
+                    p1p2_unconfirmed: List[str] = []
+                    for wait_s in (0.5, 1.5, 2.0, 2.0):
+                        time.sleep(wait_s)
+                        fresh_states = get_ha_states_map() or {}
+                        sg_unconfirmed = [
                             f"{eid} (doel '{want}', is '{fresh_states.get(eid, {}).get('state')}')"
-                            for eid, want in writes
-                            if eid.split(".")[0] in ("input_select", "switch") and fresh_states.get(eid, {}).get("state") != want
+                            for eid, want in sg_writes
+                            if fresh_states.get(eid, {}).get("state") != want
                         ]
-                    if unconfirmed:
+                        p1p2_unconfirmed = [
+                            f"{eid} (doel '{want}', is '{fresh_states.get(eid, {}).get('state')}')"
+                            for eid, want in p1p2_writes
+                            if fresh_states.get(eid, {}).get("state") != want
+                        ]
+                        if not sg_unconfirmed and not p1p2_unconfirmed:
+                            break
+
+                    # Always record HEMS SG dispatch when SG relay/select confirmed (prevents false manual override on slow P1P2 echo!)
+                    if not sg_unconfirmed and isinstance(res.effective_mode, str) and not is_user_hold:
+                        override_mgr.record_hems_dispatch(res.effective_mode, plan, cur_slot, now_utc)
+
+                    if p1p2_unconfirmed:
+                        if ("switch.hc_mode_altherma_on", "on") in p1p2_writes and fresh_states.get("switch.hc_mode_altherma_on", {}).get("state") != "on":
+                            get_dispatch_state().set(CV_FORCED_OFF_KEY, True)
+                        log_technical_error(
+                            domain="hardware",
+                            event_type="p1p2_echo_delayed",
+                            reason="⚠️ P1P2-bus Echo Vertraagd",
+                            explanation=f"Smart Grid stand '{mode_to_execute}' verstuurd, maar P1P2-bus bevestigde binnen 6s nog niet: {', '.join(p1p2_unconfirmed)}.",
+                            inputs={"mode_gevraagd": mode_to_execute, "p1p2_onbevestigd": p1p2_unconfirmed},
+                            category="WARNING"
+                        )
+
+                    if sg_unconfirmed:
                         log_technical_error(
                             domain="hardware",
                             event_type="actuation_unconfirmed",
                             reason="❌ Schakeling Niet Bevestigd door Home Assistant",
-                            explanation=f"Open HEMS heeft de status omgezet voor {mode_to_execute}, maar Home Assistant bevestigt de toestand niet: {', '.join(unconfirmed)}.",
-                            inputs={"mode_gevraagd": mode_to_execute, "onbevestigd": unconfirmed},
+                            explanation=f"Open HEMS heeft de Smart Grid status omgezet voor {mode_to_execute}, maar Home Assistant bevestigt de toestand niet: {', '.join(sg_unconfirmed)}.",
+                            inputs={"mode_gevraagd": mode_to_execute, "onbevestigd": sg_unconfirmed},
                             category="ERROR"
                         )
                     else:
@@ -847,6 +1066,10 @@ class HemsBackgroundCollector(threading.Thread):
                             savings_estimate_eur=0.0,
                             category="ACTION"
                         )
+                else:
+                    # Confirmed already in desired state without new writes
+                    if isinstance(res.effective_mode, str) and not is_user_hold:
+                        override_mgr.record_hems_dispatch(res.effective_mode, plan, cur_slot, now_utc)
 
             self.last_actuation = {
                 "timestamp": datetime.now(AMS_TZ).isoformat(),
@@ -857,6 +1080,8 @@ class HemsBackgroundCollector(threading.Thread):
                 "effective_mode": res.effective_mode,
                 "dhw_run_action": decision.in_flight_action,
                 "downgrade_reason": res.downgrade_reason,
+                "manual_override_active": bool(ov_reason),
+                "manual_override_reason": ov_reason,
                 "s10s": res.command.s10s_relay_on,
                 "s11s": res.command.s11s_relay_on,
                 "cv_master": res.command.cv_master_switch_on,

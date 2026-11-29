@@ -71,7 +71,18 @@ def test_daikin_own_run_is_normal_mode_with_dhw_power_and_paused_floor_heating()
 
 
 def test_preheat_before_evening_peak_in_dunkelflaute():
-    plan = _plan("golden_winter_dunkelflaute.json", "daikin_first")
+    # Freezing dunkelflaute (-1.8 -> -2.4 °C): evening peak has only ~4.3% net saving after cold-start
+    # defrost penalty & sharper rebound, so Rule 4 correctly downgrades the evening peak to run-through.
+    plan_default = _plan("golden_winter_dunkelflaute.json", "daikin_first")
+    evening_peaks = [p for p in plan_default.dynamic_peaks if p.get("name") == "Avondspits"]
+    assert evening_peaks and evening_peaks[0]["is_hard_lockout"] is False
+
+    # With a genuine hard evening lockout (0% threshold), DHW still pre-heats cleanly before the peak
+    data, frame, _ = _load_and_plan_fixture("golden_winter_dunkelflaute.json")
+    plan = CentralPlanner.plan(
+        frame, current_dhw_temp=data["dhw_tank_temp_c"], store=PlanStore(),
+        dhw_engine="daikin_first", min_lockout_saving_pct=0.0,
+    )
     hard = sorted(_hard_indices(plan))
     forced = [i for i, s in enumerate(plan.slots) if s.mode_code in FORCED]
     assert forced, "a pre-heat must be planned"

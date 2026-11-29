@@ -290,6 +290,14 @@ def _compute_and_publish_plan(store, horizon_hours: float):
     if live_dhw_setpoint is None:
         live_dhw_setpoint = _attr_float(states_map, "climate.hc_dhw_dhw_setpoint", "temperature", 35.0, 65.0)
 
+    # Daikin [1.9.1] SG3 Room Buffering Comfort Setpoint (read-only from P1P2 MMI)
+    sg3_comfort_sp = _state_float(states_map, "number.hc_mode_preset_heating_comfort", 18.0, 24.0) or 21.0
+    initial_cv_running = (
+        (dhw_activity.power_w > 400.0 and not dhw_activity.valve_on)
+        if dhw_activity.power_w is not None
+        else None
+    )
+
     # Room reference is the Madoka: the heat pump controls on it. No fallback to other room sensors
     # (the SCO2 sensor reads ~1.4 K lower and would shift every comfort bound).
     cur_room = _attr_float(states_map, "climate.woonkamer_climate_daikin", "current_temperature", 15.0, 35.0)
@@ -410,8 +418,12 @@ def _compute_and_publish_plan(store, horizon_hours: float):
     model_params = load_json(PARAMS_FILE)
     from layer3_scheduling.dhw_specs import DhwTankSpec
     from layer3_scheduling.dhw_optimizer import DhwOptimizerParams
+    from layer3_scheduling.lockout_economics import effective_peak_lockout_settings
+    from layer4_control.manual_override import ManualOverrideManager
     dhw_spec = DhwTankSpec.from_config(cfg, live_setpoint_c=live_dhw_setpoint)
     dhw_opt_params = DhwOptimizerParams.from_config(cfg)
+    active_suppressions = ManualOverrideManager(get_dispatch_state()).get_active_suppressions(datetime.now(timezone.utc))
+    min_lockout_saving_pct = effective_peak_lockout_settings(cfg)["min_saving_pct"]
 
     plan = CentralPlanner.plan(
         frame,
@@ -424,6 +436,10 @@ def _compute_and_publish_plan(store, horizon_hours: float):
         store=store,
         dhw_compressor_running=dhw_activity.compressor_heating_dhw,
         battery_context=_battery_context(cfg, states_map),
+        suppressed_mode_windows=active_suppressions,
+        min_lockout_saving_pct=min_lockout_saving_pct,
+        sg3_comfort_setpoint_c=sg3_comfort_sp,
+        initial_cv_running=initial_cv_running,
     )
     try:
         evaluate_and_log_planner_decisions(plan, frame)

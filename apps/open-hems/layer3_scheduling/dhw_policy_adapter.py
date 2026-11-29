@@ -83,11 +83,13 @@ def policy_result_to_summary(
 
     first_auto = res.first_autonomous_start_idx
     stop_temp_val = spec.target_setpoint_c if (spec and spec.target_setpoint_c is not None) else 50.0
+    start_temp_val = stop_temp_val - (spec.auto_start_delta_c if spec else 10.0)
     stop_temp_label = f"{stop_temp_val:.0f} °C"
+    start_temp_label = f"{start_temp_val:.0f} °C"
     if first_auto is not None:
-        counterfactual = f"Zonder ingreep warmt de Daikin zelf op rond {_label(slots, first_auto)} (start bij 40 °C, stopt bij {stop_temp_label})."
+        counterfactual = f"Zonder ingreep warmt de Daikin zelf op rond {_label(slots, first_auto)} (start bij {start_temp_label}, stopt bij {stop_temp_label})."
     else:
-        counterfactual = "Zonder ingreep blijft het vat binnen de horizon boven 40 °C; de Daikin hoeft niet te stoken."
+        counterfactual = f"Zonder ingreep blijft het vat binnen de horizon boven {start_temp_label}; de Daikin hoeft niet te stoken."
 
     run_explanations = [f"{_label(slots, r.start_idx)}–{_label(slots, min(len(slots) - 1, r.end_idx))}: {r.reason}"
                         for r in runs_24h]

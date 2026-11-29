@@ -35,6 +35,7 @@ class HeatingGatekeeper:
         horizon: Optional[LockoutHorizon] = None,
         is_dhw_running: bool = False,
         is_heating_active: bool = False,
+        planned_mode: str = "normal",
     ) -> GatekeeperDecision:
         # 1. Hydraulische isolatie: CV MOET UIT als boiler draait (blokkeert 9kW BUH)
         if is_dhw_running:
@@ -44,7 +45,36 @@ class HeatingGatekeeper:
                 target_mode="off"
             )
 
-        # 2. Lockout-horizon checks
+        # 1b. Pure hardware guardrail: CV uitgeschakeld -> geen SG3 vloerbuffer sturen
+        if not state.is_space_heating_enabled:
+            if planned_mode == "advised_on":
+                return GatekeeperDecision(
+                    action="DEFER",
+                    reason="Ruimteverwarming (CV) is uitgeschakeld; geplande SG3 vloerbuffer onderdrukt.",
+                    target_mode="normal",
+                    metrics={"is_space_heating_enabled": False},
+                )
+            return GatekeeperDecision(action="NORMAL", reason="CV uitgeschakeld.", target_mode="normal")
+
+        # 1c. Daikin [1.9.1] SG3-plafond bewaken (voorkomt 33W idle SG3 hold boven comfortsetpoint)
+        if planned_mode == "advised_on":
+            sg3_ceil = float(state.sg3_comfort_setpoint_c)
+            if state.room_temp_c >= sg3_ceil - 0.1:
+                return GatekeeperDecision(
+                    action="IDLE",
+                    reason=f"Kamertemperatuur ({state.room_temp_c:.1f}°C) zit al op/boven Daikin [1.9.1] SG3-plafond ({sg3_ceil:.1f}°C); SG3 overgeslagen.",
+                    target_mode="normal",
+                    metrics={"room_temp_c": state.room_temp_c, "sg3_comfort_setpoint_c": sg3_ceil},
+                )
+            if state.minutes_until_forced_dhw is not None and 0.0 <= state.minutes_until_forced_dhw < 30.0:
+                return GatekeeperDecision(
+                    action="DEFER",
+                    reason=f"Geplande SG4 tapwaterrun start over {state.minutes_until_forced_dhw:.0f}m (< 30m); SG3 vloerbuffer uitgesteld om koude CV-onderbreking te voorkomen.",
+                    target_mode="normal",
+                    metrics={"minutes_until_forced_dhw": state.minutes_until_forced_dhw},
+                )
+
+        # 2. Lockout-horizon checks (pure hardware guardrails; Layer 3 SpaceHeatingPolicy owns SG3 PREHEAT)
         if horizon and horizon.minutes_until_lockout is not None:
             mins_left = horizon.minutes_until_lockout
 
@@ -61,14 +91,12 @@ class HeatingGatekeeper:
                     )
 
             # B. Geadviseerd uit respecteren & nuanceren:
-            # - Als er AL een run bezig is (en gemoduleerd draait): laat deze gerust doorlopen in stand auto (geen koude herstartkosten later).
-            # - Als de pomp stilstaat: GEEN nieuwe run starten tijdens geadviseerd uit (starten kost relatief veel energie bij verhoogd tarief).
             if horizon.is_currently_advised_off:
                 if is_heating_active:
                     return GatekeeperDecision(
                         action="CONTINUE_RUN",
-                        reason=f"Lopende stookrun gedetecteerd tijdens geadviseerd uit (P75 piekschouder); "
-                               f"mag gemoduleerd doorlopen in stand auto om koude herstartverliezen te voorkomen.",
+                        reason="Lopende stookrun gedetecteerd tijdens geadviseerd uit (P75 piekschouder); "
+                               "mag gemoduleerd doorlopen in stand auto om koude herstartverliezen te voorkomen.",
                         target_mode="normal",
                         metrics={"is_heating_active": True, "is_advised_off": True}
                     )
@@ -82,17 +110,5 @@ class HeatingGatekeeper:
                             target_mode="normal",
                             metrics={"is_heating_active": False, "is_advised_off": True}
                         )
-
-            # C. Spits-anticipatie: Betonbuffer preventief voorverwarmen mits voldoende effectieve aanlooptijd (minimaal 40 min)
-            if self.min_preheat_lead_mins <= mins_left <= self.preheat_lead_mins:
-                target_elevated = state.room_setpoint_c + self.preheat_delta_c
-                return GatekeeperDecision(
-                    action="PREHEAT",
-                    reason=f"Spitsblok start over {mins_left:.0f}m. "
-                           f"Kamerthermostaat preventief verhoogd naar {target_elevated:.1f}°C (+{self.preheat_delta_c:.1f}°C) om betonbuffer op te laden.",
-                    target_mode="advised_on",
-                    target_temp_c=target_elevated,
-                    metrics={"minutes_until_lockout": mins_left, "preheat_target_c": target_elevated}
-                )
 
         return GatekeeperDecision(action="NORMAL", reason="Normaal stooklijnbedrijf.", target_mode="normal")

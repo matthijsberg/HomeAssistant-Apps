@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.0.21-5] - 2026-11-29 (Early Access Target)
+
+## What’s changed
+
+## 🛡️ Security
+
+- 🛡️ Upgraded Debian Trixie OS security packages inside the UniFi OS rootfs (`zstd`, `libzstd1`, `libkrb5support0`, `libkrb5-3`, `libk5crypto3`, `libgssapi-krb5-2`, `passwd`, `login.defs`, `libc6`, `libc-bin`, `libc-l10n`, `locales`, `libnghttp2-14`, `libfreetype6`, `patch`), remediating 40+ OS CVEs including HIGH `CVE-2026-124851`, `CVE-2026-71200`, `CVE-2026-71199`, and `CVE-2026-119079`
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (gemini-4-argon) [Job: rev_b206f7d6c9, Verdict: CLEAN]
+
 ## [6.0.21-4] - 2026-11-22 (Early Access Target)
 - Upgraded Debian Trixie `sudo` (`1.9.16p2-3+deb13u2` -> `1.9.16p2-3+deb13u5`) during image build to remediate `CVE-2026-96512`.
 

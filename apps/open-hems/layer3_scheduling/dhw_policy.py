@@ -31,7 +31,13 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
-from models.physics import dhw_cop, dhw_electric_power_kw, dhw_step
+from models.physics import (
+    dhw_cop,
+    dhw_electric_power_kw,
+    dhw_step,
+    calculate_measured_cv_cop,
+    cv_cold_start_waste_kwh,
+)
 from layer3_scheduling.dhw_financials import calculate_slot_financials
 from layer3_scheduling.dhw_specs import DhwTankSpec
 from layer3_scheduling.tariff_provider import TariffProvider
@@ -170,6 +176,8 @@ class PolicyInputs:
     price_all_in: List[float] = field(default_factory=list)
     solar_kw: List[float] = field(default_factory=list)
     unallocated_kw: List[float] = field(default_factory=list)
+    suppressed_forced: Set[int] = field(default_factory=set)
+    is_space_heating_enabled: bool = True
 
     @property
     def n(self) -> int:
@@ -188,6 +196,8 @@ class PolicyInputs:
         dhw_model: Any,
         tariff_provider: TariffProvider,
         model_parameters: Optional[Dict[str, Any]] = None,
+        suppressed_forced_slots: Optional[Set[int]] = None,
+        is_space_heating_enabled: bool = True,
     ) -> "PolicyInputs":
         mp = model_parameters or {}
         dts, labels, touts, taps, peffs, prices, solars, unallocs = [], [], [], [], [], [], [], []
@@ -209,7 +219,9 @@ class PolicyInputs:
             unallocs.append(unalloc)
         return cls(dts=dts, labels=labels, outdoor_temp_c=touts, tap_p50_kwh=taps, p_eff=peffs, hard=set(hard_slots),
                    spec=spec, model_parameters=mp, ua_w_per_k=float(dhw_model.get_tank_ua()), tariff_provider=tariff_provider,
-                   price_all_in=prices, solar_kw=solars, unallocated_kw=unallocs)
+                   price_all_in=prices, solar_kw=solars, unallocated_kw=unallocs,
+                   suppressed_forced=set(suppressed_forced_slots or set()),
+                   is_space_heating_enabled=bool(is_space_heating_enabled))
 
 
 def tank_step(inp: PolicyInputs, t_c: float, heat_on: bool, stop_c: float, j: int, tap_kwh: float) -> Tuple[float, float, bool]:
@@ -288,12 +300,173 @@ class DhwDecision:
 class DhwPolicy:
     """Stateful rule evaluator (the only state is the run Open HEMS started). One instance per rollout."""
 
-    def __init__(self, inp: PolicyInputs, params: Optional[DhwPolicyParams] = None, horizon: Optional[int] = None):
+    CV_BREAK_SUMMER_OUTDOOR_C = 16.0
+    MIN_ECONOMIC_RUN_SAVING_EUR = 0.02
+
+    def __init__(
+        self,
+        inp: PolicyInputs,
+        params: Optional[DhwPolicyParams] = None,
+        horizon: Optional[int] = None,
+        vetoed_economic_starts: Optional[Set[int]] = None,
+    ):
         self.inp = inp
         self.p = params or DhwPolicyParams()
         self.horizon = horizon or inp.n
+        self.vetoed_economic_starts: Set[int] = set(vetoed_economic_starts or set())
         self.commit: Optional[Tuple[str, float, float]] = None   # (kind, target °C, reference heat price)
         self.events: Dict[str, int] = {PREHEAT: 0, ADVANCE: 0, BOOST: 0, BOOST_FREE: 0}
+        self._tp_model: Optional[Any] = None
+
+    def _get_tp_model(self) -> Any:
+        if self._tp_model is None:
+            from layer2_calibration.temp_power_model import TempPowerModel
+            self._tp_model = TempPowerModel.from_dict(self.inp.model_parameters.get("cv_temp_power_model"))
+        return self._tp_model
+
+    def cv_break_cost_eur(self, j: int) -> float:
+        """Physical CV latch-break cost (€) incurred by starting a new SG4 DHW run (turns CV master OFF).
+        Pure first-principles load continuity: €0.00 when heating is off, in summer, or when building
+        net heat loss is already below the Daikin's modulation floor (pump is already cycling on/off).
+        Scales smoothly up to 100% as building demand exceeds the modulation floor (continuous winter run)."""
+        if not self.inp.is_space_heating_enabled or j < 0 or j >= self.inp.n:
+            return 0.0
+        t_out = float(self.inp.outdoor_temp_c[j])
+        if t_out >= self.CV_BREAK_SUMMER_OUTDOOR_C:
+            return 0.0
+        cop_cv = calculate_measured_cv_cop(t_out)
+        emp = self._get_tp_model().predict(t_out, fallback_params=self.inp.model_parameters)
+        ua_kw = float((self.inp.model_parameters.get("building") or {}).get("ua_base_w_per_k", 310.0)) / 1000.0
+        q_loss_net_kw = max(0.0, ua_kw * max(0.0, 20.0 - t_out) - 0.68)
+        q_mod_floor_kw = max(0.5, float(emp.floor_kw) * cop_cv)
+        # If building heat loss <= modulation floor, Daikin is already cycling -> breaking latch adds 0 extra stop
+        if q_loss_net_kw <= q_mod_floor_kw:
+            return 0.0
+        continuity_weight = min(1.0, (q_loss_net_kw - q_mod_floor_kw) / max(0.5, 0.5 * q_mod_floor_kw))
+        decay_slots = max(0.5, float((self.inp.model_parameters.get("heat_pump") or {}).get("surge_decay_slots", 1.5)))
+        delta_kw = max(0.0, float(emp.surge_kw) - float(emp.steady_kw))
+        surge_extra_kwh = (delta_kw + sum(delta_kw * math.exp(-k / decay_slots) for k in range(1, 5))) * DT_H if delta_kw > 1e-6 else 0.0
+        waste_kwh = continuity_weight * cv_cold_start_waste_kwh(
+            t_out_c=t_out,
+            startup_surge_extra_kwh=surge_extra_kwh,
+            cop_cv=cop_cv,
+            defrost_extra_kwh=emp.defrost_extra_kwh,
+        )
+        if waste_kwh <= 1e-6:
+            return 0.0
+        sol_j = self.inp.solar_kw[j] if j < len(self.inp.solar_kw) else 0.0
+        unalloc_j = self.inp.unallocated_kw[j] if j < len(self.inp.unallocated_kw) else 0.30
+        pr_j = self.inp.price_all_in[j] if j < len(self.inp.price_all_in) else self.inp.p_eff[j]
+        _, _, _, eff_p_cv = calculate_slot_financials(sol_j, unalloc_j, max(1.0, emp.surge_kw), pr_j, DT_H, self.inp.tariff_provider)
+        return max(0.0, waste_kwh * eff_p_cv)
+
+    def _eval_contiguous_run(
+        self,
+        start_k: int,
+        t_start: float,
+        t_target: float,
+        stop_on_price_ref: Optional[float] = None,
+    ) -> Tuple[int, float, float, float, bool, bool]:
+        """Simulates a contiguous DHW heating run from start_k to t_target.
+        When stop_on_price_ref is given, mirrors Rule 2 by stopping if a later slot's
+        marginal heat_price exceeds stop_on_price_ref (cheap-window bounded boost).
+        Returns (n_slots, kwh_el, cost_eur, q_added_kwh_th, reached_or_useful, reached_full)."""
+        inp, p = self.inp, self.p
+        stop_thresh = t_target - p.sg4_release_hysteresis_c
+        if t_start >= stop_thresh:
+            return 0, 0.0, 0.0, 0.0, False, False
+        t_cur = float(t_start)
+        n_slots = 0
+        kwh_el = 0.0
+        cost_eur = 0.0
+        q_added = 0.0
+        j = start_k
+        while j < inp.n and t_cur < stop_thresh and n_slots < 16:
+            if j in inp.hard or j in inp.suppressed_forced:
+                break
+            if stop_on_price_ref is not None and n_slots > 0 and inp.p_eff[j] > inp.p_eff[start_k] + 0.02:
+                break
+            t_out_j = inp.outdoor_temp_c[j]
+            p_el_j = dhw_electric_power_kw(t_cur, t_out_j, params=inp.model_parameters)
+            cop_j = dhw_cop(t_cur, t_out_j, params=inp.model_parameters)
+            raw_q = p_el_j * cop_j * DT_H
+            q_j = min(raw_q, max(0.0, (t_target - t_cur) * inp.c_tank))
+            t_next, kwh_j, reached = tank_step(inp, t_cur, True, t_target, j, inp.tap_p50_kwh[j])
+            if kwh_j > 0.0:
+                sol_j = inp.solar_kw[j] if j < len(inp.solar_kw) else 0.0
+                unalloc_j = inp.unallocated_kw[j] if j < len(inp.unallocated_kw) else 0.30
+                pr_j = inp.price_all_in[j] if j < len(inp.price_all_in) else inp.p_eff[j]
+                c_j = calculate_slot_financials(sol_j, unalloc_j, kwh_j / DT_H, pr_j, DT_H, inp.tariff_provider)[0]
+                cost_eur += c_j
+                kwh_el += kwh_j
+                q_added += q_j
+            n_slots += 1
+            t_cur = t_next
+            j += 1
+            if reached or t_cur >= stop_thresh:
+                return n_slots, kwh_el, cost_eur, q_added, True, True
+        reached_full = (t_cur >= stop_thresh)
+        useful = reached_full or (stop_on_price_ref is not None and q_added >= 0.30)
+        return n_slots, kwh_el, cost_eur, q_added, useful, reached_full
+
+    def _effective_run_heat_price(
+        self,
+        start_k: int,
+        t_start: float,
+        t_target: float,
+        until_idx: int,
+        include_cv_break: bool = True,
+        stop_on_price_ref: Optional[float] = None,
+        require_full: bool = False,
+    ) -> float:
+        """Exact EUR/kWh_th of a contiguous run at start_k replacing heat needed at until_idx,
+        accounting for real start->target COP, exact solar valuation, time-accurate standby loss,
+        and (for new SG4 starts) physical CV latch-break cost."""
+        n_s, _, cost_eur, q_added, useful, reached_full = self._eval_contiguous_run(
+            start_k, t_start, t_target, stop_on_price_ref=stop_on_price_ref
+        )
+        if not useful or (require_full and not reached_full) or n_s == 0 or q_added <= 0.05:
+            return math.inf
+        hold_h = max(0.0, (until_idx - start_k) * DT_H)
+        eff_dt_rise = min(max(0.0, t_target - t_start), q_added / max(0.1, self.inp.c_tank))
+        q_standby_extra = self.inp.ua_w_per_k * 0.5 * eff_dt_rise * hold_h / 1000.0
+        q_net = max(0.1, q_added - q_standby_extra)
+        extra_cv = self.cv_break_cost_eur(start_k) if include_cv_break else 0.0
+        return (cost_eur + extra_cv) / q_net
+
+    def _is_contiguous_cheapest(
+        self,
+        k: int,
+        until_idx: int,
+        t_start: float,
+        t_target: float,
+        include_cv_break: bool = True,
+        stop_on_price_ref: Optional[float] = None,
+    ) -> bool:
+        """True iff starting a contiguous run at k is within €0.005/kWh_th of the best apples-to-apples
+        contiguous start in [k, until_idx), preferring the earliest slot inside an equal-price cheap valley
+        and never letting a truncated partial tail beat a full charge."""
+        _, _, _, _, useful_k, full_k = self._eval_contiguous_run(
+            k, t_start, t_target, stop_on_price_ref=stop_on_price_ref
+        )
+        if not useful_k:
+            return False
+        c_k = self._effective_run_heat_price(
+            k, t_start, t_target, until_idx, include_cv_break=include_cv_break,
+            stop_on_price_ref=stop_on_price_ref, require_full=full_k,
+        )
+        if not math.isfinite(c_k):
+            return False
+        for s in range(k + 1, min(until_idx, self.inp.n)):
+            if s in self.inp.hard or s in self.inp.suppressed_forced:
+                continue
+            c_s = self._effective_run_heat_price(
+                s, t_start, t_target, until_idx, include_cv_break=include_cv_break,
+                stop_on_price_ref=stop_on_price_ref, require_full=full_k,
+            )
+            if c_s < c_k - 0.005:
+                return False
+        return True
 
     # -- heat prices ---------------------------------------------------------------------------
     def heat_price(self, j: int, t_to: float) -> float:
@@ -320,7 +493,7 @@ class DhwPolicy:
 
     def start_in_flight(self, target_c: float) -> None:
         """Seeds the rollout with the run Layer 4 is executing (read-only view of the in-flight commitment)."""
-        target = self.inp.spec.boost_setpoint_c if target_c > self.inp.spec.target_setpoint_c else self.inp.spec.target_setpoint_c
+        target = float(target_c)
         self.commit = (IN_FLIGHT, target, math.inf)
 
     def _post_50_boost_ref(self, k: int, t_c: float, end: int) -> Optional[float]:
@@ -386,10 +559,15 @@ class DhwPolicy:
             self.commit = None
             return DhwDecision(MODE_FORCED_OFF, None, "peak_lockout", "Spitsblok: Daikin geblokkeerd (Smart Grid-stand 1)")
 
+        # 1b. Externally suppressed forced/max DHW window (manual override)
+        if k in inp.suppressed_forced:
+            self.commit = None
+            return DhwDecision(MODE_NORMAL, None, "daikin", "Handmatige override actief: tapwatersturing onderdrukt")
+
         # 2. Finish the run Open HEMS started (upgrade 50 -> 60 °C seamlessly on the same SG4 relay if boost pays)
         if self.commit:
             kind, target_c, ref = self.commit
-            if target_c <= t50 and t_c < p.boost_max_start_temp_c:
+            if target_c <= t50 and t_c < p.boost_max_start_temp_c and k not in self.vetoed_economic_starts:
                 ref50 = self._post_50_boost_ref(k, t_c, end)
                 if self._is_free(k) or (ref50 is not None and self._beats(self.heat_price(k, t60), ref50)):
                     target_c = t60
@@ -398,6 +576,7 @@ class DhwPolicy:
             can_bridge_slot = (
                 k + 1 < end
                 and (k + 1) not in inp.hard
+                and (k + 1) not in inp.suppressed_forced
                 and self.heat_price(k, t60) <= ref
                 and self._beats(self.heat_price(k + 1, t60), ref)
             )
@@ -420,77 +599,70 @@ class DhwPolicy:
         # 3. Pre-heat before a peak in which the tank would drop below 40 °C + margin
         comfort_c = max(spec.comfort_min_temp_c, t50 - spec.auto_start_delta_c + p.preheat_margin_c)
         dip = next((j for j in range(k, end) if j in inp.hard and temps[j - k] < comfort_c), None)
-        
-        # NOTE: A tank starting at baseline (48C) might drop heavily if the shower is inside the peak.
-        # Check if the baseline drop *itself* breaches the comfort boundary.
+
         if dip is None:
-            # Let's find the earliest peak ahead
             first_peak_start = next((j for j in range(k, end) if j in inp.hard), None)
             if first_peak_start is not None and first_peak_start > k:
-                # How long is this peak?
                 peak_end = first_peak_start
                 while peak_end < end and peak_end in inp.hard:
                     peak_end += 1
-                # If we entered this peak at baseline (t50), would we crash?
                 temps50, _ = forecast_autonomous(inp, first_peak_start, t50, False, peak_end - first_peak_start)
                 if temps50 and min(temps50) < comfort_c:
-                    dip = first_peak_start # Force intervention because baseline isn't enough to survive this peak
-        
-        if dip is not None:
-            if t_c >= t50:
-                dip = None  # Tank is already at or above baseline target (50°C); no need to re-trigger pre-heat
-        
+                    dip = first_peak_start
+
         if dip is not None:
             peak_start = dip
             while peak_start - 1 >= k and (peak_start - 1) in inp.hard:
                 peak_start -= 1
-            
+
             peak_end = dip
             while peak_end < end and peak_end in inp.hard:
                 peak_end += 1
-                
+
             horizon_end = peak_start
-            
-            # Dynamically calculate required temperature to bridge the peak
-            # Since temps[] is an autonomous trajectory starting from t_c, we need to know the drop
-            # from whatever temperature we EXPECT to have at the start of the peak.
-            # To be exact: the drop is the difference between the tank temp at peak_start and the minimum inside the peak.
-            # BUT the tank temp at peak_start depends on the target we are solving for.
-            # As a conservative proxy, we calculate the drop assuming we enter the peak at target 50C (which is the minimum preheat).
+
+            # Dynamically calculate exact required temperature to bridge the peak comfort dip
             temps50, _ = forecast_autonomous(inp, peak_start, t50, False, peak_end - peak_start)
             min_temp_in_peak = min(temps50) if temps50 else t50
-            drop = t50 - min_temp_in_peak
-            
-            # Target 55.0 °C to fully bridge the morning peak
-            req_t = 55.0
-            req_t = max(t50, min(t60, req_t))
-            
-            best: Optional[Tuple[float, int]] = None
-            for s in range(max(k, peak_start - p.preheat_window_slots), peak_start):
-                n = slots_to_heat(inp, temps[s - k], req_t, s)
-                if s + n > peak_start:
-                    continue
-                c = sum(self.heat_price(j, req_t) for j in range(s, s + n)) / n
-                if best is None or c < best[0]:
-                    best = (c, s)
-            if best is None:
-                best = (self.heat_price(k, req_t), k)
-            ref_cost, ref_label = best[0], f"de voorverwarmrun vóór de spits van {lbl[peak_start]}"
-            
-            if best[1] == k and t_c < req_t - p.sg4_release_hysteresis_c:
-                boost_pays = self._is_free(k)
-                target = t60 if boost_pays else req_t
-                return self._start(PREHEAT, target, ref_cost, "preheat",
-                                   f"Voorverwarmen naar {target:.0f} °C: zonder ingreep zakt het vat in de spits van "
-                                   f"{lbl[peak_start]} onder {comfort_c:.0f} °C; nu is warmte het goedkoopst "
-                                   f"(€{best[0]:.3f}/kWh)")
-        else:
+            drop = max(0.0, t50 - min_temp_in_peak)
+            req_t = max(t50, min(t60, round(comfort_c + drop + 1.0, 1)))
+
+            if t_c >= req_t - p.sg4_release_hysteresis_c:
+                dip = None
+            else:
+                best: Optional[Tuple[float, int]] = None
+                for s in range(max(k, peak_start - p.preheat_window_slots), peak_start):
+                    if s in inp.hard or s in inp.suppressed_forced:
+                        continue
+                    n_s, _, c_eur, q_add, _, reached_full = self._eval_contiguous_run(s, temps[s - k], req_t)
+                    if not reached_full or s + n_s > peak_start or q_add <= 0.05:
+                        continue
+                    c = c_eur / q_add
+                    if best is None or c < best[0] - 0.002:
+                        best = (c, s)
+                if best is None:
+                    best = (self.heat_price(k, req_t), k)
+                ref_cost, ref_label = best[0], f"de voorverwarmrun vóór de spits van {lbl[peak_start]}"
+
+                if best[1] == k and t_c < req_t - p.sg4_release_hysteresis_c:
+                    boost_pays = self._is_free(k)
+                    target = t60 if boost_pays else req_t
+                    return self._start(PREHEAT, target, ref_cost, "preheat",
+                                       f"Voorverwarmen naar {target:.0f} °C: zonder ingreep zakt het vat in de spits van "
+                                       f"{lbl[peak_start]} onder {comfort_c:.0f} °C; nu is warmte het goedkoopst "
+                                       f"(€{best[0]:.3f}/kWh)")
+
+        if dip is None:
             x = next((j for j in range(k, end) if heat[j - k]), None)
             if x is not None:
                 t_x = min(t50 - spec.auto_start_delta_c, temps[x - k])
-                n = slots_to_heat(inp, t_x, t50, x)
-                run = range(x, min(x + n, end))
-                ref_cost = sum(self.heat_price(j, t50) for j in run) / len(run)
+                # Autonomous SG2 DHW does NOT break CV latch -> include_cv_break=False
+                c_auto = self._effective_run_heat_price(x, t_x, t50, x, include_cv_break=False)
+                if not math.isfinite(c_auto):
+                    n = slots_to_heat(inp, t_x, t50, x)
+                    run = range(x, min(x + n, end))
+                    c_auto = sum(self.heat_price(j, t50) for j in run) / max(1, len(run))
+                ref_cost = c_auto
                 ref_label, horizon_end = f"de Daikin-run om {lbl[x]}", x
 
         # 4–6. Heat early when heat is cheap
@@ -501,19 +673,37 @@ class DhwPolicy:
                                f"Doorstoken naar 60 °C: stroom is gratis (effectief €{inp.p_eff[k]:.3f}/kWh)")
         if ref_cost is None or horizon_end <= k:
             return DhwDecision(MODE_NORMAL, None, "daikin", "Geen run van de Daikin binnen de horizon: niets te doen")
-        c_boost = self.heat_price(k, t60)
-        ref50_early = self._post_50_boost_ref(k, t_c, end)
-        eff_boost_ref = max(ref_cost, ref50_early) if ref50_early is not None else ref_cost
-        if self._cheapest(k, horizon_end, slots_to_heat(inp, t_c, t60, k), t60) and self._beats(c_boost, eff_boost_ref):
-            return self._start(BOOST, t60, eff_boost_ref, "boost",
-                               f"Doorstoken naar 60 °C: warmte €{c_boost:.3f}/kWh tegen €{eff_boost_ref:.3f} voor {ref_label}")
+        if k in self.vetoed_economic_starts:
+            return DhwDecision(MODE_NORMAL, None, "daikin", "Geen ingreep: rollout-controle bevestigt dat autonoom voordeliger is")
+
+        # Rule 5: Cold-start economic boost to 60 °C (NO fake 1.08x continuation bonus on cold starts!
+        # Includes time-accurate standby loss over (horizon_end - k) + physical CV latch-break cost.)
+        c_boost_eff = self._effective_run_heat_price(
+            k, t_c, t60, horizon_end, include_cv_break=True, stop_on_price_ref=ref_cost
+        )
+        if (
+            math.isfinite(c_boost_eff)
+            and self._beats(self.heat_price(k, t60), ref_cost)
+            and c_boost_eff + p.boost_margin_eur_per_kwh_th < ref_cost
+            and self._is_contiguous_cheapest(
+                k, horizon_end, t_c, t60, include_cv_break=True, stop_on_price_ref=ref_cost
+            )
+        ):
+            return self._start(BOOST, t60, ref_cost, "boost",
+                               f"Doorstoken naar 60 °C: warmte €{c_boost_eff:.3f}/kWh (incl. verlies/CV) tegen €{ref_cost:.3f} voor {ref_label}")
+
+        # Rule 6: Advance to setpoint (only blocked if a hard lockout sits BEFORE the autonomous run X)
         min_adv_start_c = min(p.advance_max_start_temp_c, t50 - 3.0)
-        has_upcoming_lockout = any(j > k for j in inp.hard)
-        if p.advance_margin is not None and t_c <= min_adv_start_c and not has_upcoming_lockout:
-            c_adv = self.heat_price(k, t50)
-            if self._cheapest(k, horizon_end, slots_to_heat(inp, t_c, t50, k), t50) and c_adv * (1.0 + p.advance_margin) < ref_cost:
+        lockout_before_x = any(k < j < horizon_end for j in inp.hard)
+        if p.advance_margin is not None and t_c <= min_adv_start_c and not lockout_before_x:
+            c_adv_eff = self._effective_run_heat_price(k, t_c, t50, horizon_end, include_cv_break=True)
+            if (
+                math.isfinite(c_adv_eff)
+                and c_adv_eff * (1.0 + p.advance_margin) < ref_cost
+                and self._is_contiguous_cheapest(k, horizon_end, t_c, t50, include_cv_break=True)
+            ):
                 return self._start(ADVANCE, t50, ref_cost, "advance",
-                                   f"Vervroegen naar {t50:.0f} °C: warmte €{c_adv:.3f}/kWh tegen €{ref_cost:.3f} voor {ref_label}")
+                                   f"Vervroegen naar {t50:.0f} °C: warmte €{c_adv_eff:.3f}/kWh tegen €{ref_cost:.3f} voor {ref_label}")
         return DhwDecision(MODE_NORMAL, None, "daikin", f"Geen ingreep: warmte is nu niet duidelijk goedkoper dan voor {ref_label}")
 
 
@@ -566,67 +756,22 @@ def plan_dhw(
     in_flight_target_c: Optional[float] = None,
     p05_factor: float = 0.25,
     p95_factor: float = 1.5,
+    suppressed_forced_slots: Optional[Set[int]] = None,
+    is_space_heating_enabled: bool = True,
 ) -> DhwPolicyResult:
     """
-    Pure function: rolls the Daikin-first rules out over the horizon with the P50 tap profile.
-
-    compressor_heating: telemetry shows the Daikin heating DHW by itself right now (its thermostat latch).
-    in_flight_target_c: target of the run Layer 4 is executing (read-only), or None.
+    Pure function: rolls the Daikin-first rules out over the horizon with the P50 tap profile,
+    enforcing a mandatory rollout-verified net-savings gate on economic runs (BOOST / ADVANCE)
+    so a loss-making boost can never be published or actuated.
     """
     spec = spec or DhwTankSpec()
     tp = tariff_provider or TariffProvider()
-    inp = PolicyInputs.from_slots(slots, set(hard_slots), spec, dhw_model, tp, model_parameters)
+    inp = PolicyInputs.from_slots(
+        slots, set(hard_slots), spec, dhw_model, tp, model_parameters,
+        suppressed_forced_slots=suppressed_forced_slots,
+        is_space_heating_enabled=is_space_heating_enabled,
+    )
     n = inp.n
-    policy = DhwPolicy(inp, params)
-    if in_flight_target_c is not None and t0_c < in_flight_target_c - policy.p.sg4_release_hysteresis_c:
-        policy.start_in_flight(in_flight_target_c)
-
-    tank = DaikinTank(inp, t0_c, latch=compressor_heating)
-    band = {f: DaikinTank(inp, t0_c, latch=compressor_heating, tap_factor=f) for f in (p05_factor, p95_factor)}
-    modes: List[str] = []
-    targets: List[Optional[float]] = []
-    reasons: List[str] = []
-    dhw_kw: List[float] = []
-    temps, t05, t95 = [round(t0_c, 2)], [round(t0_c, 2)], [round(t0_c, 2)]
-    autonomous: List[int] = []
-    runs: List[DhwPolicyRun] = []
-    open_run: Optional[Dict[str, Any]] = None
-    total_kwh = total_cost = 0.0
-
-    for k in range(n):
-        d = policy.decide(k, tank.t_c, tank.latch)
-        t_before = tank.t_c
-        kwh, heating = tank.step(k, d.mode, d.target_temp_c)
-        for f, b in band.items():
-            b.step(k, d.mode, d.target_temp_c)
-        cost = calculate_slot_financials(inp.solar_kw[k], inp.unallocated_kw[k], kwh / DT_H, inp.price_all_in[k], DT_H, tp)[0] if kwh > 0 else 0.0
-        total_kwh += kwh
-        total_cost += cost
-        modes.append(d.mode)
-        targets.append(d.target_temp_c)
-        reasons.append(d.reason)
-        dhw_kw.append(round(kwh / DT_H, 3))
-        temps.append(round(tank.t_c, 2))
-        t05.append(round(band[p05_factor].t_c, 2))
-        t95.append(round(band[p95_factor].t_c, 2))
-        if heating and d.mode == MODE_NORMAL:
-            autonomous.append(k)
-
-        forced = d.mode in (MODE_FORCED_ON, MODE_MAX_ON)
-        if forced and open_run is None:
-            kind = policy.commit[0] if policy.commit else IN_FLIGHT
-            open_run = {"start": k, "kind": kind, "target": d.target_temp_c, "t_start": t_before, "kwh": 0.0, "cost": 0.0,
-                        "reason": d.reason}
-        if open_run is not None and forced:
-            open_run["kwh"] += kwh
-            open_run["cost"] += cost
-            open_run["target"] = d.target_temp_c
-        if open_run is not None and (not forced or k == n - 1):
-            end = k + 1 if forced else k
-            runs.append(DhwPolicyRun(open_run["start"], end, open_run["kind"], float(open_run["target"]),
-                                     round(open_run["t_start"], 1), round(temps[end], 1), round(open_run["kwh"], 2),
-                                     round(open_run["cost"], 3), open_run["reason"]))
-            open_run = None
 
     # Counterfactual "Daikin autonomous" (SG1 in peaks only), same tank model and cost function
     auto_tank = DaikinTank(inp, t0_c, latch=compressor_heating)
@@ -635,12 +780,136 @@ def plan_dhw(
         kwh, _ = auto_tank.step(k, MODE_FORCED_OFF if k in inp.hard else MODE_NORMAL, None)
         if kwh > 0:
             auto_cost += calculate_slot_financials(inp.solar_kw[k], inp.unallocated_kw[k], kwh / DT_H, inp.price_all_in[k], DT_H, tp)[0]
-    heat_price_per_k = 0.0
+
+    # Conservative terminal heat price: positive leftover heat valued at discounted min(mean, P25)
+    pos_heat_price_per_k = 0.0
+    neg_heat_price_per_k = 0.0
     if n:
-        mean_heat_price = sum(inp.p_eff[k] / dhw_cop(NORMAL_RUN_COP_TANK_C, inp.outdoor_temp_c[k], params=inp.model_parameters)
-                              for k in range(n)) / n
-        heat_price_per_k = inp.c_tank * mean_heat_price
-    saving = auto_cost - total_cost + (tank.t_c - auto_tank.t_c) * heat_price_per_k
+        h_prices = [
+            inp.p_eff[k] / dhw_cop(NORMAL_RUN_COP_TANK_C, inp.outdoor_temp_c[k], params=inp.model_parameters)
+            for k in range(n)
+        ]
+        mean_hp = sum(h_prices) / n
+        sorted_hp = sorted(h_prices)
+        p25_hp = sorted_hp[len(sorted_hp) // 4]
+        decay_6h = math.exp(-inp.ua_w_per_k * 6.0 / max(100.0, 1000.0 * inp.c_tank))
+        pos_heat_price_per_k = inp.c_tank * min(mean_hp, p25_hp) * decay_6h
+        neg_heat_price_per_k = inp.c_tank * mean_hp
+
+    def _run_rollout(vetoed_starts: Set[int], with_bands: bool = True):
+        policy = DhwPolicy(inp, params, vetoed_economic_starts=vetoed_starts)
+        if in_flight_target_c is not None and t0_c < in_flight_target_c - policy.p.sg4_release_hysteresis_c:
+            policy.start_in_flight(in_flight_target_c)
+
+        tank = DaikinTank(inp, t0_c, latch=compressor_heating)
+        band = (
+            {f: DaikinTank(inp, t0_c, latch=compressor_heating, tap_factor=f) for f in (p05_factor, p95_factor)}
+            if with_bands
+            else {}
+        )
+        modes: List[str] = []
+        targets: List[Optional[float]] = []
+        reasons: List[str] = []
+        dhw_kw: List[float] = []
+        temps = [round(t0_c, 2)]
+        t05 = [round(t0_c, 2)]
+        t95 = [round(t0_c, 2)]
+        autonomous: List[int] = []
+        runs: List[DhwPolicyRun] = []
+        open_run: Optional[Dict[str, Any]] = None
+        total_kwh = 0.0
+        total_cost = 0.0
+
+        for k in range(n):
+            d = policy.decide(k, tank.t_c, tank.latch)
+            t_before = tank.t_c
+            kwh, heating = tank.step(k, d.mode, d.target_temp_c)
+            for b in band.values():
+                b.step(k, d.mode, d.target_temp_c)
+            cost = (
+                calculate_slot_financials(inp.solar_kw[k], inp.unallocated_kw[k], kwh / DT_H, inp.price_all_in[k], DT_H, tp)[0]
+                if kwh > 0
+                else 0.0
+            )
+            total_kwh += kwh
+            total_cost += cost
+            modes.append(d.mode)
+            targets.append(d.target_temp_c)
+            reasons.append(d.reason)
+            dhw_kw.append(round(kwh / DT_H, 3))
+            temps.append(round(tank.t_c, 2))
+            if with_bands:
+                t05.append(round(band[p05_factor].t_c, 2))
+                t95.append(round(band[p95_factor].t_c, 2))
+            if heating and d.mode == MODE_NORMAL:
+                autonomous.append(k)
+
+            forced = d.mode in (MODE_FORCED_ON, MODE_MAX_ON)
+            if forced and open_run is None:
+                kind = policy.commit[0] if policy.commit else IN_FLIGHT
+                open_run = {
+                    "start": k, "kind": kind, "target": d.target_temp_c, "t_start": t_before,
+                    "kwh": 0.0, "cost": 0.0, "reason": d.reason,
+                }
+            if open_run is not None and forced:
+                open_run["kwh"] += kwh
+                open_run["cost"] += cost
+                open_run["target"] = d.target_temp_c
+            if open_run is not None and (not forced or k == n - 1):
+                end_i = k + 1 if forced else k
+                run_tgt = float(open_run["target"]) if open_run["target"] is not None else spec.target_setpoint_c
+                runs.append(DhwPolicyRun(
+                    open_run["start"], end_i, open_run["kind"], run_tgt,
+                    round(open_run["t_start"], 1), round(temps[end_i], 1), round(open_run["kwh"], 2),
+                    round(open_run["cost"], 3), open_run["reason"],
+                ))
+                open_run = None
+
+        cv_break_total = sum(
+            policy.cv_break_cost_eur(r.start_idx)
+            for r in runs
+            if r.kind in (BOOST, ADVANCE)
+        )
+        dt_end = tank.t_c - auto_tank.t_c
+        salvage = (dt_end * pos_heat_price_per_k) if dt_end >= 0.0 else (dt_end * neg_heat_price_per_k)
+        net_saving = auto_cost - (total_cost + cv_break_total) + salvage
+        return modes, targets, reasons, dhw_kw, temps, t05, t95, autonomous, runs, total_kwh, total_cost, net_saving
+
+    # Rollout + mandatory net-savings gate for economic runs (BOOST / ADVANCE)
+    # To test a run honestly (without it merely sliding 15 min later inside the same cheap valley),
+    # we temporarily suppress the entire contiguous cheap window containing that run.
+    vetoed: Set[int] = set()
+    roll = _run_rollout(vetoed, with_bands=False)
+    for _ in range(6):
+        cur_runs = roll[8]
+        cur_saving = roll[11]
+        econ_runs = [r for r in cur_runs if r.kind in (BOOST, ADVANCE)]
+        if not econ_runs:
+            break
+        vetoed_any = False
+        for r in econ_runs:
+            # Expand veto across the run's cheap price plateau so the counterfactual truly skips this run
+            p_start = inp.p_eff[r.start_idx]
+            w_end = r.end_idx
+            while w_end < n and inp.p_eff[w_end] <= p_start + 0.02:
+                w_end += 1
+            window_slots = set(range(r.start_idx, max(r.end_idx, w_end)))
+            alt_vetoed = vetoed | window_slots
+            alt_roll = _run_rollout(alt_vetoed, with_bands=False)
+            alt_saving = alt_roll[11]
+            # Keep economic run ONLY if its marginal net saving over removing it >= €0.05
+            if (cur_saving - alt_saving) < DhwPolicy.MIN_ECONOMIC_RUN_SAVING_EUR:
+                vetoed = alt_vetoed
+                roll = alt_roll
+                vetoed_any = True
+                break
+        if not vetoed_any:
+            break
+
+    # Final rollout with full P05/P95 uncertainty bands
+    modes, targets, reasons, dhw_kw, temps, t05, t95, autonomous, runs, total_kwh, total_cost, saving = _run_rollout(
+        vetoed, with_bands=True
+    )
 
     auto_temps, auto_heat = forecast_autonomous(inp, 0, t0_c, compressor_heating, n)
     first_auto = next((j for j, h in enumerate(auto_heat) if h), None)

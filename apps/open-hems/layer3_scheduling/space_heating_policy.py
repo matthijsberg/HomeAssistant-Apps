@@ -26,6 +26,13 @@ import math
 from pathlib import Path
 
 from models.canonical import SpaceHeatingSlotResult, SpaceHeatingPlanSummary
+from models.physics import (
+    MEASURED_CV_COP_CURVE,
+    MEASURED_CV_COP_BOUNDS,
+    calculate_measured_cv_cop,
+    calculate_cv_effective_cop,
+    cv_cold_start_waste_kwh,
+)
 
 
 class SpaceHeatingPolicy:
@@ -49,9 +56,9 @@ class SpaceHeatingPolicy:
     DAIKIN_ROOM_GAIN_K_PER_K = 8.0
     DAIKIN_EMITTER_KW_PER_K = 1.57
     DAIKIN_MAX_HEAT_KW = 7.0            # low-and-slow settings (2026-11): sustained CV draw tops out ~1.6-2.0 kW_el
-    # Measured seasonal COP per outdoor temperature (heat / electricity, defrost included)
-    COP_CURVE = ((-2.0, 2.42), (2.0, 2.64), (6.0, 3.56), (10.0, 4.52), (14.0, 5.48))
-    COP_BOUNDS = (1.8, 6.0)
+    # Measured seasonal COP per outdoor temperature (heat / electricity, defrost included; SOT in models.physics)
+    COP_CURVE = MEASURED_CV_COP_CURVE
+    COP_BOUNDS = MEASURED_CV_COP_BOUNDS
 
     # --- Compressor electrical modulation & startup profile (re-fitted 2026-11-11 on 2026-11-05..11 low-and-slow runs:
     #     plateau 0.70-0.95 kW_el, surge 1.0-2.6 kW_el decaying with tau ~1.5 slots, sustained max ~1.6-2.0 kW_el)
@@ -72,18 +79,20 @@ class SpaceHeatingPolicy:
     # --- Comfort & levers
     TARGET_ROOM_TEMP_C = 20.0
     MIN_COMFORT_DELTA_C = 0.5      # max allowed drop below target during a lockout
+    COMFORT_BAND_MARGIN_C = 0.55   # smooth comfort penalty starts strictly outside Madoka +-0.50 C band
     MAX_PREHEAT_OVERSHOOT_C = 1.2  # nominal rise above target from pre-heat without solar spike
     MAX_PREHEAT_DELTA_ABOVE_BASE_C = 3.0  # max setpoint/room offset when floor is still cool (<26.5C)
     MAX_PREHEAT_SAFETY_TEMP_C = 23.5      # absolute upper room pre-heat ceiling
     MAX_PREHEAT_FLOOR_TEMP_C = 26.5       # floor saturation threshold for pre-heating
     MAX_FLOOR_TEMP_C = 28.0        # upper hardware safety limit for underfloor heating
     SUMMER_LOCKOUT_OUTDOOR_C = 16.0
-    PREHEAT_OFFSET_C = 1.0         # room setpoint offset applied by RoomThermostatBufferController
+    PREHEAT_OFFSET_C = 1.0         # default SG3 [1.9.1] offset when live comfort setpoint not supplied
+    SG3_START_HYSTERESIS_C = 0.4   # Madoka restart margin below [1.9.1] when thermo-OFF
     PREHEAT_CANDIDATE_HOURS = (0.0, 1.0, 2.0, 3.0, 4.0)
     PREHEAT_LEAD_GAP_HOURS = (1.0, 2.0, 3.0, 4.0)
-    PREHEAT_MIN_SAVING_EUR = 0.05  # pre-heat only when it beats "no pre-heat" by at least this much
+    PREHEAT_MIN_SAVING_EUR = 0.12  # net saving required after surge + defrost + LWT COP penalties
     COMFORT_PENALTY_EUR_PER_KH = 8.0
-    MAX_BRIDGE_COST_PREMIUM_RATIO = 1.25  # allow holding a run across a single block when thermal cost is <= 1.25x reference
+    MAX_BRIDGE_COST_PREMIUM_RATIO = 1.25  # retained for parameter spec compatibility
 
     # Legacy Carnot parameters (only for calculate_carnot_cop, kept for callers that still use it)
     FLOW_TEMP_CV_C = 35.0
@@ -115,6 +124,7 @@ class SpaceHeatingPolicy:
         ua = cls.UA_BUILDING_KW_PER_K
         c_wind = cls.WIND_INFILTRATION_COEFF_KW_PER_K_PER_MS
         hp_vals: Dict[str, float] = {k: float(getattr(cls, attr)) for k, attr, _, _ in cls._HP_PARAM_SPECS}
+        p: Dict[str, Any] = {}
         if params_file.exists():
             try:
                 p = json.loads(params_file.read_text(encoding="utf-8"))
@@ -153,26 +163,22 @@ class SpaceHeatingPolicy:
                                 hp_vals[key] = fv
                         except (TypeError, ValueError):
                             pass
-        res = {"ua_kw_per_k": ua, "c_wind_kw_per_k_ms": c_wind}
+        res: Dict[str, Any] = {"ua_kw_per_k": ua, "c_wind_kw_per_k_ms": c_wind}
         res.update(hp_vals)
+        if params_file.exists():
+            try:
+                raw_tp = p.get("cv_temp_power_model") if isinstance(p, dict) else None
+                if isinstance(raw_tp, dict) and raw_tp.get("bins"):
+                    res["cv_temp_power_model"] = raw_tp
+            except Exception:
+                pass
         return res
 
     # ------------------------------------------------------------------ physics
     @classmethod
     def calculate_cop(cls, outdoor_temp_c: float) -> float:
         """Measured heat-pump COP for space heating at this outdoor temperature (linear interpolation)."""
-        pts = cls.COP_CURVE
-        t = float(outdoor_temp_c)
-        if t <= pts[0][0]:
-            (t0, c0), (t1, c1) = pts[0], pts[1]
-        elif t >= pts[-1][0]:
-            (t0, c0), (t1, c1) = pts[-2], pts[-1]
-        else:
-            k = next(i for i in range(len(pts) - 1) if pts[i][0] <= t <= pts[i + 1][0])
-            (t0, c0), (t1, c1) = pts[k], pts[k + 1]
-        cop = c0 + (c1 - c0) * (t - t0) / (t1 - t0)
-        lo, hi = cls.COP_BOUNDS
-        return round(max(lo, min(hi, cop)), 2)
+        return calculate_measured_cv_cop(outdoor_temp_c, curve=cls.COP_CURVE, bounds=cls.COP_BOUNDS)
 
     @classmethod
     def calculate_run_power_kw(
@@ -201,11 +207,21 @@ class SpaceHeatingPolicy:
         slot1_w = act_p.get("slot1_surge_weight", cls.SLOT1_SURGE_WEIGHT)
         decay_slots = max(0.5, act_p.get("surge_decay_slots", cls.SURGE_DECAY_SLOTS))
 
-        p_floor = max(floor_min_kw, min(floor_max_kw, floor_ref_kw - floor_slope_kw * (outdoor_temp_c - 10.0)))
-        p_peak = max(peak_min_kw, min(peak_max_kw, peak_ref_kw - peak_slope_kw * (outdoor_temp_c - 10.0)))
+        raw_emp = act_p.get("cv_temp_power_model")
+        if isinstance(raw_emp, dict) and raw_emp.get("bins"):
+            from layer2_calibration.temp_power_model import TempPowerModel
+            emp = TempPowerModel.from_dict(raw_emp).predict(outdoor_temp_c)
+            p_floor = emp.floor_kw
+            p_peak = emp.surge_kw
+            dyn_steady_cap = max(steady_max_kw, emp.surge_kw)
+        else:
+            p_floor = max(floor_min_kw, min(floor_max_kw, floor_ref_kw - floor_slope_kw * (outdoor_temp_c - 10.0)))
+            p_peak = max(peak_min_kw, min(peak_max_kw, peak_ref_kw - peak_slope_kw * (outdoor_temp_c - 10.0)))
+            dyn_steady_cap = steady_max_kw
+
         cop = cls.calculate_cop(outdoor_temp_c)
         p_drive = q_drive_th_kw / max(1.0, cop) if q_drive_th_kw > 0 else p_floor
-        p_steady = max(p_floor, min(steady_max_kw, p_drive))
+        p_steady = max(p_floor, min(dyn_steady_cap, p_drive))
         p_surge = max(p_peak, p_steady)
 
         if slot_in_run <= 1:
@@ -326,6 +342,21 @@ class SpaceHeatingPolicy:
 
         return round(effective_price / max(1.0, cop), 4)
 
+    @classmethod
+    def _estimate_surge_extra_kwh(
+        cls,
+        t_out_c: float,
+        step_hours: float,
+        emp: Any,
+        act_p: Dict[str, Any],
+    ) -> float:
+        decay_slots = max(0.5, float(act_p.get("surge_decay_slots", cls.SURGE_DECAY_SLOTS)))
+        delta_kw = max(0.0, float(emp.surge_kw) - float(emp.steady_kw))
+        if delta_kw <= 1e-6:
+            return 0.0
+        extra_kw_slots = delta_kw + sum(delta_kw * math.exp(-k / decay_slots) for k in range(1, 5))
+        return extra_kw_slots * step_hours
+
     # ------------------------------------------------------------------ planning
     @classmethod
     def _rollout(
@@ -343,72 +374,184 @@ class SpaceHeatingPolicy:
         thermal_costs: Optional[List[float]] = None,
         max_bridge_ratio: Optional[float] = None,
         heat_limits: Optional[Tuple[float, float]] = None,
-    ) -> Tuple[List[float], List[float], List[float]]:
+        forced_dhw_slots: Optional[Set[int]] = None,
+        autonomous_dhw_slots: Optional[Set[int]] = None,
+        sg3_comfort_setpoint_c: Optional[float] = None,
+        initial_cv_running: Optional[bool] = None,
+        act_params: Optional[Dict[str, Any]] = None,
+        prices_eur: Optional[List[float]] = None,
+        solar_kw: Optional[List[float]] = None,
+        unallocated_kw: Optional[List[float]] = None,
+        tariff_provider: Optional[Any] = None,
+        return_details: bool = False,
+    ) -> Tuple[Any, ...]:
         """
-        Simulates the horizon; returns room and floor temperature at the START of every slot and mean Q_th.
-        Enforces the Madoka -0.5 K autonomous start hysteresis: once the heat pump is off (above setpoint,
-        after a pre-heat, or after a lockout), it only turns on autonomously when T_room drops to
-        setpoint - MIN_COMFORT_DELTA_C (-0.5 K), or when Open HEMS actively commands a pre-heat (+1.0 K).
-        Ongoing runs are allowed to modulate through advised_off, and across a post-preheat bridge block when
-        the thermal cost is cheaper or within max_bridge_ratio (default 1.25 = +25% marginal cost).
+        Hardware-faithful closed-loop 2R1C rollout with coupled electrical, startup surge,
+        defrost, and LWT-COP physics:
+        - SG4 forced DHW runs (`forced_dhw_slots`) isolate the CV master switch OFF
+          and BREAK the Madoka CV thermo-ON latch; autonomous SG2 DHW runs (`autonomous_dhw_slots`)
+          only switch the 3-way valve and preserve the latch.
+        - SG3 (`is_pre`) targets the real Daikin [1.9.1] comfort setpoint (`sg3_comfort_setpoint_c`).
+          From thermo-OFF it only starts when `t_room <= sg3_cap - SG3_START_HYSTERESIS_C`;
+          above `sg3_cap` it draws 0 W (no phantom setpoint elevation).
+        - SG2 (`normal` and `advised_off`) share the exact same Madoka `-0.50 °C` restart threshold.
+        - When `return_details=True`, returns `(rooms, floors, heats, el_powers, slot_costs, eff_cops)`.
         """
-        rooms, floors, heats = [], [], []
-        t_r, t_f = t_room0, t_floor0
+        from layer2_calibration.temp_power_model import TempPowerModel
+        from layer3_scheduling.dhw_financials import calculate_slot_financials
+
+        rooms: List[float] = []
+        floors: List[float] = []
+        heats: List[float] = []
+        el_powers: List[float] = []
+        slot_costs: List[float] = []
+        eff_cops: List[float] = []
+
+        t_r, t_f = float(t_room0), float(t_floor0)
         base_sp = min(setpoints) if setpoints else cls.TARGET_ROOM_TEMP_C
         start_thresh = round(base_sp - cls.MIN_COMFORT_DELTA_C, 2)
-        is_running = (t_r <= base_sp + 0.15)
-        active_preheat_sp = base_sp + cls.PREHEAT_OFFSET_C
-        bridge_ratio = cls.MAX_BRIDGE_COST_PREMIUM_RATIO if max_bridge_ratio is None else max_bridge_ratio
-        mean_tc = (sum(thermal_costs) / max(1, len(thermal_costs))) if thermal_costs else 0.0
-        seen_hard_lockout = False
+        is_running = (
+            bool(initial_cv_running)
+            if initial_cv_running is not None
+            else (t_r <= base_sp + 0.15)
+        )
+        run_slot_idx = 2 if is_running else 0  # already running -> past initial cold-start surge
+
+        if forced_dhw_slots is not None or autonomous_dhw_slots is not None:
+            forced_dhw_set = set(forced_dhw_slots or set())
+            auto_dhw_set = set(autonomous_dhw_slots or set())
+        else:
+            # Legacy callers pass combined dhw_slots; treat as forced SG4 (safe, latch-breaking)
+            forced_dhw_set = set(dhw_slots or set())
+            auto_dhw_set = set()
+
+        act_p = act_params if act_params is not None else {}
+        thermo_off_kw = float(act_p.get("thermo_off_cutoff_w", cls.THERMO_OFF_CUTOFF_W)) / 1000.0
+        thermo_off_margin = float(act_p.get("thermo_off_room_margin_c", cls.THERMO_OFF_ROOM_MARGIN_C))
+        tp_model = TempPowerModel.from_dict(act_p.get("cv_temp_power_model")) if return_details else None
+
+        safety_ceiling = min(
+            cls.MAX_PREHEAT_SAFETY_TEMP_C,
+            round(base_sp + cls.MAX_PREHEAT_DELTA_ABOVE_BASE_C, 1),
+        )
+        sg3_cap = (
+            min(safety_ceiling, round(float(sg3_comfort_setpoint_c), 1))
+            if sg3_comfort_setpoint_c is not None
+            else min(safety_ceiling, round(base_sp + cls.PREHEAT_OFFSET_C, 1))
+        )
+
         for i in range(len(outdoor)):
             rooms.append(t_r)
             floors.append(t_f)
             sp = setpoints[i]
             is_pre = sp > base_sp + 0.1
             was_pre = (i > 0 and setpoints[i - 1] > base_sp + 0.1)
+            t_out_i = float(outdoor[i])
+
             if not allowed[i]:
-                # 3-way valve pause for DHW preserves the Madoka room thermostat latch; hard lockout resets it
-                if not (dhw_slots and i in dhw_slots):
+                # Autonomous SG2 DHW preserves the Madoka latch (3-way valve only).
+                # Hard SG1 lockout AND forced SG4 DHW (CV master isolated OFF) break the latch.
+                if (i in auto_dhw_set) and (i not in forced_dhw_set):
+                    pass
+                else:
                     is_running = False
-                    seen_hard_lockout = True
+                    run_slot_idx = 0
             elif is_pre:
-                safety_ceiling = min(
-                    cls.MAX_PREHEAT_SAFETY_TEMP_C,
-                    round(base_sp + cls.MAX_PREHEAT_DELTA_ABOVE_BASE_C, 1)
-                )
-                if not was_pre:
-                    # Match Layer 4 RoomThermostatBufferController: elevate at least +1.0 K above current room temp,
-                    # capped at baseline + 3.0 K (e.g. 23.5 C at 20.5 C base, 17.0 C at 14.0 C vacation).
-                    active_preheat_sp = min(safety_ceiling, round(max(sp, t_r + cls.PREHEAT_OFFSET_C), 1))
-                sp = active_preheat_sp
-                is_running = (
-                    (t_r < sp)
-                    and (t_f < cls.MAX_PREHEAT_FLOOR_TEMP_C)
-                    and (t_r + cls.PREHEAT_OFFSET_C <= safety_ceiling + 0.25)
-                )
-            else:
-                if was_pre and t_r >= base_sp:
-                    can_bridge_financially = (
-                        thermal_costs is not None
-                        and i < len(thermal_costs)
-                        and thermal_costs[i] <= mean_tc * bridge_ratio
-                        and t_f < cls.MAX_PREHEAT_FLOOR_TEMP_C - 0.5
-                    )
-                    if not can_bridge_financially:
-                        is_running = False
-                if not is_running:
-                    # During advised_off (soft peak shoulder), avoid cold-starting a new run unless comfort is genuinely threatened
-                    in_soft = bool(soft and i < len(soft) and soft[i])
-                    eff_thresh = (start_thresh - 0.15) if in_soft else start_thresh
-                    lookahead_h = (2.5 * step_hours) if (seen_hard_lockout and not in_soft) else step_hours
-                    t_r_unh, _ = cls._advance_thermal_state(t_r, t_f, 0.0, gains[i], outdoor[i], ua[i], lookahead_h)
-                    if t_r <= eff_thresh + 0.03 or t_r_unh <= eff_thresh + 0.03:
+                sp = sg3_cap
+                if t_f >= cls.MAX_PREHEAT_FLOOR_TEMP_C or t_r >= sp - 0.05:
+                    is_running = False
+                    run_slot_idx = 0
+                elif not is_running:
+                    if t_r <= sp - cls.SG3_START_HYSTERESIS_C + 0.02:
                         is_running = True
-            t_r, t_f, q = cls._simulate_slot(
-                t_r, t_f, (is_running and allowed[i]), sp, gains[i], outdoor[i], ua[i], step_hours, heat_limits
-            )
+            else:
+                sp = base_sp
+                if was_pre and t_r >= base_sp + 0.05:
+                    # Hardware returns from SG3 [1.9.1] to base setpoint -> immediate thermo-OFF
+                    is_running = False
+                    run_slot_idx = 0
+                if not is_running:
+                    # SG2 normal & advised_off share the exact same Madoka -0.50 °C restart threshold
+                    t_r_unh, _ = cls._advance_thermal_state(
+                        t_r, t_f, 0.0, gains[i], t_out_i, ua[i], step_hours
+                    )
+                    if t_r <= start_thresh + 0.03 or t_r_unh <= start_thresh + 0.04:
+                        is_running = True
+
+            room_boost_k = max(0.0, sp - base_sp) if (is_pre and is_running and allowed[i]) else 0.0
+            cop_eff = calculate_cv_effective_cop(t_out_i, room_boost_k=room_boost_k)
+
+            if is_running and allowed[i]:
+                t_r_cand, t_f_cand, q_drive = cls._simulate_slot(
+                    t_r, t_f, True, sp, gains[i], t_out_i, ua[i], step_hours, heat_limits
+                )
+                p_raw = q_drive / max(1.0, cop_eff) if q_drive > 0.0 else 0.0
+                if (q_drive <= 1e-6) or (
+                    p_raw < thermo_off_kw and t_r >= sp - thermo_off_margin and not is_pre
+                ):
+                    is_running = False
+                    run_slot_idx = 0
+                    t_r, t_f = cls._advance_thermal_state(
+                        t_r, t_f, 0.0, gains[i], t_out_i, ua[i], step_hours
+                    )
+                    q = 0.0
+                    p_el_run = 0.0
+                    slot_cost = 0.0
+                else:
+                    is_cold_start = (run_slot_idx == 0)
+                    run_slot_idx += 1
+                    t_r, t_f = t_r_cand, t_f_cand
+                    q = q_drive
+                    if return_details and prices_eur is not None and tp_model is not None:
+                        p_el_run = cls.calculate_run_power_kw(
+                            t_out_i, slot_in_run=run_slot_idx, q_drive_th_kw=q_drive, params=act_p
+                        )
+                        emp = tp_model.predict(t_out_i, fallback_params=act_p)
+                        e_defrost = (
+                            emp.defrost_events_per_hour
+                            * step_hours
+                            * emp.defrost_extra_kwh
+                            * (p_el_run / max(0.5, emp.steady_kw))
+                        )
+                        e_start_waste = 0.0
+                        if is_cold_start:
+                            surge_extra = cls._estimate_surge_extra_kwh(t_out_i, step_hours, emp, act_p)
+                            e_start_waste = cv_cold_start_waste_kwh(
+                                t_out_c=t_out_i,
+                                startup_surge_extra_kwh=surge_extra,
+                                cop_cv=cop_eff,
+                                defrost_extra_kwh=emp.defrost_extra_kwh,
+                            )
+                        p_el_bill = p_el_run + (e_defrost + e_start_waste) / step_hours
+                        sol_i = solar_kw[i] if (solar_kw and i < len(solar_kw)) else 0.0
+                        unalloc_i = unallocated_kw[i] if (unallocated_kw and i < len(unallocated_kw)) else 0.0
+                        slot_cost = calculate_slot_financials(
+                            solar_kw=max(0.0, float(sol_i)),
+                            unalloc_kw=max(0.0, float(unalloc_i)),
+                            el_demand_kw=max(0.0, p_el_bill),
+                            price_all_in=float(prices_eur[i]),
+                            step_hours=step_hours,
+                            tariff_provider=tariff_provider,
+                        )[0]
+                    else:
+                        p_el_run = q_drive / max(1.0, cop_eff)
+                        slot_cost = 0.0
+            else:
+                t_r, t_f = cls._advance_thermal_state(
+                    t_r, t_f, 0.0, gains[i], t_out_i, ua[i], step_hours
+                )
+                q = 0.0
+                p_el_run = 0.0
+                slot_cost = 0.0
+
             heats.append(q)
+            if return_details:
+                el_powers.append(p_el_run)
+                slot_costs.append(slot_cost)
+                eff_cops.append(cop_eff)
+
+        if return_details:
+            return rooms, floors, heats, el_powers, slot_costs, eff_cops
         return rooms, floors, heats
 
     @staticmethod
@@ -446,21 +589,31 @@ class SpaceHeatingPolicy:
         is_buffering: bool = False,
         unallocated_kw: Optional[List[float]] = None,
         tariff_provider: Optional[Any] = None,
+        suppressed_preheat_slots: Optional[Set[int]] = None,
+        forced_dhw_slots: Optional[Set[int]] = None,
+        autonomous_dhw_slots: Optional[Set[int]] = None,
+        sg3_comfort_setpoint_c: Optional[float] = None,
+        initial_cv_running: Optional[bool] = None,
+        model_parameters: Optional[Dict[str, Any]] = None,
     ) -> SpaceHeatingPlanSummary:
         """
         Plans space heating over the horizon with the Daikin in the loop.
 
         slot_lockout_map: per-slot peak entries from detect_dynamic_price_peaks (is_hard_lockout is
-          True only inside the ≤150 min crest). When omitted it is rebuilt from the peak objects.
-        solar_radiation_w_m2: forecast global horizontal irradiance per slot; when omitted it is
-          approximated from solar_kw.
+          True only inside the <=150 min crest). When omitted it is rebuilt from the peak objects.
+        forced_dhw_slots / autonomous_dhw_slots: separates latch-breaking SG4 DHW runs from
+          3-way-valve autonomous SG2 DHW runs.
+        sg3_comfort_setpoint_c: live Daikin [1.9.1] comfort setpoint (default target + 1.0 K).
         """
         n_slots = len(outdoor_temps_c)
         act_p = cls.get_active_parameters()
+        if isinstance(model_parameters, dict) and model_parameters.get("cv_temp_power_model"):
+            act_p["cv_temp_power_model"] = model_parameters["cv_temp_power_model"]
         mean_outdoor = sum(outdoor_temps_c) / n_slots if n_slots > 0 else 15.0
 
         target_room = round(target_room_temp_c, 1) if target_room_temp_c is not None else cls.TARGET_ROOM_TEMP_C
         min_comfort_room = round(target_room - cls.MIN_COMFORT_DELTA_C, 2)
+        comfort_penalty_floor = round(target_room - cls.COMFORT_BAND_MARGIN_C, 2)
         max_preheat_room = round(target_room + cls.MAX_PREHEAT_OVERSHOOT_C, 2)
         is_heating_season = (mean_outdoor < cls.SUMMER_LOCKOUT_OUTDOOR_C) and is_heating_enabled
 
@@ -483,7 +636,15 @@ class SpaceHeatingPolicy:
                     lockout_slot_map[idx] = entry
         hard = [bool(lockout_slot_map.get(i, {}).get("is_hard_lockout")) for i in range(n_slots)]
         soft = [(i in lockout_slot_map) and not hard[i] for i in range(n_slots)]
-        dhw = set(active_dhw_slots)
+        if forced_dhw_slots is not None or autonomous_dhw_slots is not None:
+            forced_dhw_set = set(forced_dhw_slots or set())
+            auto_dhw_set = set(autonomous_dhw_slots or set())
+            dhw = forced_dhw_set | auto_dhw_set | set(active_dhw_slots)
+        else:
+            dhw = set(active_dhw_slots)
+            forced_dhw_set = set(active_dhw_slots)
+            auto_dhw_set = set()
+        suppressed_preheat = set(suppressed_preheat_slots or set())
 
         # 2. Exogenous inputs per slot
         ua_slots = []
@@ -513,45 +674,79 @@ class SpaceHeatingPolicy:
         allowed = [is_heating_season and not hard[i] and i not in dhw for i in range(n_slots)]
         preheat = [False] * n_slots
 
+        safety_ceiling = min(
+            cls.MAX_PREHEAT_SAFETY_TEMP_C,
+            round(target_room + cls.MAX_PREHEAT_DELTA_ABOVE_BASE_C, 1),
+        )
+        eff_sg3_target = (
+            min(safety_ceiling, round(float(sg3_comfort_setpoint_c), 1))
+            if sg3_comfort_setpoint_c is not None
+            else min(safety_ceiling, round(target_room + cls.PREHEAT_OFFSET_C, 1))
+        )
+
         def setpoints_for(pre: List[bool]) -> List[float]:
-            return [target_room + (cls.PREHEAT_OFFSET_C if pre[i] else 0.0) for i in range(n_slots)]
+            return [eff_sg3_target if pre[i] else target_room for i in range(n_slots)]
 
         mean_th_cost = sum(thermal_costs) / max(1, n_slots)
-        max_bridge_ratio = act_p.get("max_bridge_cost_premium_ratio", cls.MAX_BRIDGE_COST_PREMIUM_RATIO)
+        sorted_tc = sorted(thermal_costs) if thermal_costs else [0.0]
+        p25_th_cost = sorted_tc[len(sorted_tc) // 4]
+        term_pos_price = 0.85 * min(mean_th_cost, p25_th_cost)
         heat_limits = (
             float(act_p.get("emitter_kw_per_k", cls.DAIKIN_EMITTER_KW_PER_K)),
             float(act_p.get("max_heat_kw", cls.DAIKIN_MAX_HEAT_KW)),
         )
 
-        def evaluate(pre: List[bool], block: Tuple[int, int]) -> Tuple[float, Tuple[List[float], List[float], List[float]]]:
-            sim = cls._rollout(
+        def _run_sim(pre: List[bool]):
+            return cls._rollout(
                 t_room0, t_floor0, allowed, setpoints_for(pre), gains, outdoor_temps_c, ua_slots, step_hours,
-                soft=soft, dhw_slots=dhw, thermal_costs=thermal_costs, max_bridge_ratio=max_bridge_ratio,
-                heat_limits=heat_limits,
+                soft=soft, dhw_slots=dhw, thermal_costs=thermal_costs, heat_limits=heat_limits,
+                forced_dhw_slots=forced_dhw_set, autonomous_dhw_slots=auto_dhw_set,
+                sg3_comfort_setpoint_c=eff_sg3_target, initial_cv_running=initial_cv_running,
+                act_params=act_p, prices_eur=prices_eur, solar_kw=solar_kw,
+                unallocated_kw=unallocated_kw, tariff_provider=tariff_provider,
+                return_details=True,
             )
-            rooms, floors, heats = sim
-            if n_slots > 0:
-                t_r_end, t_f_end = cls._advance_thermal_state(
-                    rooms[-1], floors[-1], heats[-1], gains[-1], outdoor_temps_c[-1], ua_slots[-1], step_hours
-                )
-                e_end = cls.C_ROOM_KWH_PER_K * t_r_end + cls.C_FLOOR_KWH_PER_K * t_f_end
-            else:
-                e_end = 0.0
-            cost = sum(thermal_costs[i] * heats[i] * step_hours for i in range(n_slots)) - mean_th_cost * e_end
+
+        def _end_energy(rooms: List[float], floors: List[float], heats: List[float]) -> float:
+            if n_slots <= 0:
+                return 0.0
+            t_r_end, t_f_end = cls._advance_thermal_state(
+                rooms[-1], floors[-1], heats[-1], gains[-1], outdoor_temps_c[-1], ua_slots[-1], step_hours
+            )
+            return cls.C_ROOM_KWH_PER_K * t_r_end + cls.C_FLOOR_KWH_PER_K * t_f_end
+
+        # Reference baseline terminal energy for delta valuation
+        _b_rooms0, _b_floors0, _b_heats0, _, _, _ = _run_sim(preheat)
+        e_end_ref = _end_energy(_b_rooms0, _b_floors0, _b_heats0)
+
+        def evaluate(pre: List[bool], block: Tuple[int, int]):
+            rooms, floors, heats, el_powers, slot_costs, eff_cops = _run_sim(pre)
+            e_end = _end_energy(rooms, floors, heats)
+            delta_e = e_end - e_end_ref
+            # Conservative terminal valuation: extra leftover heat never valued above discounted P25
+            term_credit = (delta_e * term_pos_price) if delta_e >= 0.0 else (delta_e * mean_th_cost)
+            cost = sum(slot_costs) - term_credit
+
+            # Smooth comfort penalty: enforce min_comfort_room (target - 0.50 C) strongly inside hard lockouts
+            # where Madoka cannot start, and target - 0.55 C outside hard lockouts (no €0.50 cliff!)
             b0, b1 = block
             recovery_end = min(n_slots, b1 + int(round(6.0 / step_hours)))
-            has_deficit = False
+            comfort_pen = 0.0
             for i in range(b0, recovery_end):
-                deficit = min_comfort_room - rooms[i]
-                if deficit > 0:
-                    has_deficit = True
-                    cost += cls.COMFORT_PENALTY_EUR_PER_KH * deficit * step_hours
-            if has_deficit:
-                cost += 0.50
+                if hard[i]:
+                    deficit = min_comfort_room - rooms[i]
+                    if deficit > 0.0:
+                        comfort_pen += (25.0 * deficit + 80.0 * deficit * deficit) * step_hours
+                else:
+                    deficit = comfort_penalty_floor - rooms[i]
+                    if deficit > 0.0:
+                        comfort_pen += (4.0 * deficit + 12.0 * deficit * deficit) * step_hours
+            cost += comfort_pen
+
             overheat_lookback = int(round(6.0 / step_hours))
             safety_room_cap = min(
                 cls.MAX_PREHEAT_SAFETY_TEMP_C,
-                round(target_room + cls.MAX_PREHEAT_DELTA_ABOVE_BASE_C, 2)
+                round(target_room + cls.MAX_PREHEAT_DELTA_ABOVE_BASE_C, 2),
             )
             preheat_overheated = any(
                 (rooms[i] > safety_room_cap + 0.05)
@@ -561,11 +756,10 @@ class SpaceHeatingPolicy:
             )
             if max(floors) > cls.MAX_FLOOR_TEMP_C or preheat_overheated:
                 cost += 1e3
-            return cost, sim
+            return cost, (rooms, floors, heats, el_powers, slot_costs, eff_cops), comfort_pen
 
-        # 3. Pre-heat decision per peak/evening block: cheapest of "none" and 1-4 h of setpoint offset
-        #    (sliding up to 4 h ahead of the block or ahead of its soft shoulder to capture midday solar/COP).
-        if is_heating_season and n_slots > 0:
+        # 3. Pre-heat decision per peak/evening block: unified physics + surge + defrost + LWT-COP
+        if is_heating_season and n_slots > 0 and eff_sg3_target > target_room + 0.15:
             target_blocks = list(cls._hard_lockout_blocks(hard))
             for s0_blk, s1_blk in cls._hard_lockout_blocks(soft):
                 if not any(not (s1_blk < hb0 - 1 or s0_blk > hb1 + 1) for hb0, hb1 in target_blocks):
@@ -584,16 +778,15 @@ class SpaceHeatingPolicy:
                 while s0 > 0 and soft[s0 - 1]:
                     s0 -= 1
                 best_pre = list(preheat)
-                best_cost, (base_rooms, _, base_heats) = evaluate(preheat, (b0, b1))
+                best_cost, (base_rooms, _, base_heats, _, _, _), base_comfort_pen = evaluate(preheat, (b0, b1))
                 base_cost = best_cost
                 # Skip pre-heating for this block if no heating occurs in the block + 8h recovery window and comfort already holds
                 local_check_end = min(n_slots, b1 + int(round(8.0 / step_hours)))
                 check_slice = base_rooms[b0:local_check_end]
                 if sum(base_heats[s0:local_check_end]) <= 1e-6 and (not check_slice or min(check_slice) >= min_comfort_room):
                     continue
-                # Pre-heat should end at or before s0 (avoiding the advised_off / soft shoulder),
-                # so 'geadviseerd uit' does not collide with 'geadviseerd aan' unless strictly necessary for comfort.
-                comfort_violated = (not check_slice or min(check_slice) < min_comfort_room)
+
+                comfort_violated = (base_comfort_pen > 1e-4) or (not check_slice or min(check_slice) < comfort_penalty_floor)
                 end_candidates = sorted({
                     e for e in (
                         [s0]
@@ -607,74 +800,49 @@ class SpaceHeatingPolicy:
                         cand = list(preheat)
                         collected = 0
                         idx = end_slot - 1
-                        max_lookback = dur_slots + len(dhw)
-                        while idx >= 0 and collected < dur_slots and (end_slot - idx) <= max_lookback:
-                            if idx in dhw:
+                        while idx >= 0 and collected < dur_slots:
+                            # Never jump over a latch-breaking SG4 DHW run (prevents pre-DHW overheating!)
+                            if idx in forced_dhw_set:
+                                break
+                            if idx in auto_dhw_set:
                                 idx -= 1
                                 continue
-                            if not allowed[idx] or (soft[idx] and not (end_slot == b0 and s0 == 0)):
+                            if not allowed[idx] or idx in suppressed_preheat or (soft[idx] and not (end_slot == b0 and s0 == 0)):
                                 break
                             cand[idx] = True
                             collected += 1
                             idx -= 1
-                        if cand == preheat:
+                        if cand == preheat or collected < 2:
                             continue
-                        c, _ = evaluate(cand, (b0, b1))
+                        c, (_, _, _, cand_el, _, _), _ = evaluate(cand, (b0, b1))
+                        # Strip no-op SG3 slots where compressor cannot heat (e.g. T_room >= [1.9.1])
+                        cleaned = [cand[k] and (cand_el[k] >= 0.10 or preheat[k]) for k in range(n_slots)]
+                        if cleaned != cand:
+                            if cleaned == preheat:
+                                continue
+                            c, _, _ = evaluate(cleaned, (b0, b1))
+                            cand = cleaned
                         if c < best_cost:
                             best_pre, best_cost = cand, c
-                        # Financial bridge candidate: if cand ends before s0 and the intermediate block (end_slot..s0)
-                        # has an average thermal cost <= max_bridge_ratio (e.g. 1.25x) of mean_th_cost, also evaluate
-                        # holding the run continuously across that block to prevent pre-peak cooling.
-                        if end_slot < s0 and (s0 - end_slot) <= int(round(3.0 / step_hours)):
-                            bridge_slots = [k for k in range(end_slot, s0) if allowed[k] and not soft[k]]
-                            if bridge_slots:
-                                bridge_avg_cost = sum(thermal_costs[k] for k in bridge_slots) / len(bridge_slots)
-                                if bridge_avg_cost <= mean_th_cost * max_bridge_ratio:
-                                    cand_bridged = list(cand)
-                                    for k in bridge_slots:
-                                        cand_bridged[k] = True
-                                    cb, _ = evaluate(cand_bridged, (b0, b1))
-                                    if cb < best_cost:
-                                        best_pre, best_cost = cand_bridged, cb
-                if base_cost - best_cost >= cls.PREHEAT_MIN_SAVING_EUR:
+
+                min_hurdle = 0.01 if comfort_violated else cls.PREHEAT_MIN_SAVING_EUR
+                if base_cost - best_cost >= min_hurdle:
                     preheat = best_pre
 
-        rooms, floors, heats = cls._rollout(
-            t_room0, t_floor0, allowed, setpoints_for(preheat), gains,
-            outdoor_temps_c, ua_slots, step_hours,
-            soft=soft, dhw_slots=dhw, thermal_costs=thermal_costs, max_bridge_ratio=max_bridge_ratio,
-            heat_limits=heat_limits,
-        )
+        rooms, floors, heats, el_powers, _, eff_cops = _run_sim(preheat)
+        # Final no-op SG3 strip for absolute plan-vs-actuation cleanliness
+        preheat = [preheat[i] and el_powers[i] >= 0.10 for i in range(n_slots)]
 
-        # 4. Slot results
+        # 4. Slot results (100% consistent with _rollout electrical & thermal trajectory)
         slot_results: List[SpaceHeatingSlotResult] = []
         total_kwh_el = 0.0
         total_kwh_th = 0.0
         preheat_slots_count = 0
         lockout_slots_count = 0
-        run_slot_idx = 0
-        thermo_off_kw = act_p.get("thermo_off_cutoff_w", cls.THERMO_OFF_CUTOFF_W) / 1000.0
-        thermo_off_margin_c = act_p.get("thermo_off_room_margin_c", cls.THERMO_OFF_ROOM_MARGIN_C)
         for i in range(n_slots):
-            q_th_raw = heats[i]
-            cop = cops[i]
-            p_raw = q_th_raw / cop if cop > 0 and q_th_raw > 0 else 0.0
-
-            # Thermo-off cutoff: negligible drive below cutoff when room is comfortably at or above setpoint
-            if p_raw < thermo_off_kw and rooms[i] >= target_room - thermo_off_margin_c and not preheat[i]:
-                run_slot_idx = 0
-                heating_el = 0.0
-                q_th = 0.0
-            elif p_raw > 0.0:
-                run_slot_idx += 1
-                heating_el = cls.calculate_run_power_kw(
-                    outdoor_temps_c[i], slot_in_run=run_slot_idx, q_drive_th_kw=q_th_raw, params=act_p
-                )
-                q_th = heating_el * cop
-            else:
-                run_slot_idx = 0
-                heating_el = 0.0
-                q_th = 0.0
+            heating_el = el_powers[i]
+            cop = eff_cops[i] if i < len(eff_cops) else cops[i]
+            q_th = heats[i] if heating_el > 0.0 else 0.0
 
             if not is_heating_season:
                 mode_code = "normal"
@@ -699,7 +867,7 @@ class SpaceHeatingPolicy:
                     slot_idx=i,
                     heating_kw_el=round(heating_el, 2),
                     heating_kw_th=round(q_th, 2),
-                    cop=cops[i],
+                    cop=cop,
                     room_temp_c=round(rooms[i], 2),
                     floor_temp_c=round(floors[i], 2),
                     heat_loss_kw=round(max(0.0, q_loss - gains[i]), 2),
@@ -707,7 +875,7 @@ class SpaceHeatingPolicy:
                     is_preheat_active=preheat[i] and is_heating_season,
                     is_lockout_active=is_heating_season and (hard[i] or soft[i]),
                     cost_th_eur_per_kwh=thermal_costs[i],
-                    outdoor_temp_c=round(outdoor_temps_c[i], 2)
+                    outdoor_temp_c=round(outdoor_temps_c[i], 2),
                 )
             )
 
@@ -763,10 +931,33 @@ class SpaceHeatingPolicy:
         all_r_temps = [s.room_temp_c for s in slot_results]
         if not is_heating_enabled:
             season_label = "Verwarming Uitgeschakeld (Thermostaat Uit)"
+            decision_expl = "Ruimteverwarming staat uitgeschakeld op de kamerthermostaat; geen stook- of bufferacties gepland."
         elif not is_heating_season:
             season_label = "Zomersluiting (CV Vergrendeld)"
+            decision_expl = f"Zomersluiting actief (gem. buiten {mean_outdoor:.1f} °C >= {cls.SUMMER_LOCKOUT_OUTDOOR_C:.1f} °C); geen ruimteverwarming nodig."
         else:
             season_label = "Stookseizoen Actief (Slimme Vloerbuffer)"
+            t_out_min = min(outdoor_temps_c) if outdoor_temps_c else mean_outdoor
+            t_out_max = max(outdoor_temps_c) if outdoor_temps_c else mean_outdoor
+            pre_h = round(preheat_slots_count * step_hours, 1)
+            hard_h = round(sum(1 for h in hard if h) * step_hours, 1)
+            if pre_h > 0:
+                decision_expl = (
+                    f"Vloerbuffer (SG3 naar {eff_sg3_target:.1f} °C) gepland voor {pre_h:.1f}u bij "
+                    f"buiten {t_out_min:.1f}–{t_out_max:.1f} °C: tarief-/zonnevoordeel overtreft opstart-, "
+                    f"defrost- en COP-verlies."
+                )
+            elif total_kwh_el <= 0.05:
+                decision_expl = (
+                    f"Geen CV-stookruns verwacht (buiten {t_out_min:.1f}–{t_out_max:.1f} °C): "
+                    f"kamertemperatuur blijft boven de startgrens ({min_comfort_room:.1f} °C)."
+                )
+            else:
+                lock_txt = f"{hard_h:.1f}u harde spitsblokkade" if hard_h > 0 else "geen harde spitsblokkades"
+                decision_expl = (
+                    f"Continu moduleren op stooklijn rond {target_room:.1f} °C (buiten {t_out_min:.1f}–{t_out_max:.1f} °C, "
+                    f"{lock_txt}): geen SG3-vloerbuffer gepland omdat opstart- en defrostverliezen zwaarder wegen dan het prijsverschil."
+                )
         return SpaceHeatingPlanSummary(
             is_heating_season=is_heating_season,
             season_status_label=season_label,
@@ -790,5 +981,6 @@ class SpaceHeatingPolicy:
             room_temps_p05_c=room_p05,
             room_temps_p95_c=room_p95,
             unheated_temps_p05_c=unh_p05,
-            unheated_temps_p95_c=unh_p95
+            unheated_temps_p95_c=unh_p95,
+            decision_explanation=decision_expl,
         )

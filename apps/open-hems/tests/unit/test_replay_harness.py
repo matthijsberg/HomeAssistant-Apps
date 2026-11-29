@@ -153,8 +153,8 @@ def test_replay_winter_dunkelflaute():
     # Significant space heating load
     assert plan.heating_summary.total_heating_kwh_el >= 25.0
 
-    # DHW targets standard 50C without expecting solar
-    assert 49.0 <= plan.dhw_summary.target_temp_c <= 56.0
+    # DHW targets 50-60C (when evening hard lockout is skipped in freezing dunkelflaute, cheap valley boost to 60C is allowed)
+    assert 49.0 <= plan.dhw_summary.target_temp_c <= 60.0
 
 
 def test_replay_winter_defrost_humid():

@@ -2,6 +2,18 @@
 
 All notable changes to the Mantis Security Agent are documented in this file.
 
+## [1.1.7] - 2026-11-29
+
+## What’s changed
+
+## 🛡️ Security
+
+- 🛡️ Switched bundled `gitleaks` v8.30.1 to a multi-stage source build using `golang:1.27.4-bookworm` with patched Go modules (`github.com/klauspost/compress@v1.18.7`, `golang.org/x/crypto`, `golang.org/x/sys`, `golang.org/x/text`, `github.com/ulikunitz/xz`, `github.com/nwaples/rardecode/v2`), remediating `CVE-2026-63209` and 40+ Go stdlib/module CVEs
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (gemini-4-argon) [Job: rev_b206f7d6c9, Verdict: CLEAN]
+
 ## [1.1.6] - 2026-11-29
 
 ### Security

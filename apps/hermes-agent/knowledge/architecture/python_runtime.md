@@ -56,5 +56,6 @@ interpreter then falls back to its own packages, so the probe cannot loop rebuil
 
 ## `hermes` backup wrapper
 `venv/bin/hermes` is replaced by a bash wrapper (marker `hermes-addon-backup-wrapper`)
-that defaults `hermes backup` to `/backup/hermes`. Any reinstall regenerates
-`bin/hermes`, so `run.sh` re-wraps on every start when the marker is missing.
+that defaults `hermes backup` to `$BACKUP_ROOT` (`/share/hermes/backups`). Any reinstall
+regenerates `bin/hermes`, so `run.sh` re-wraps on every start when the marker is
+missing, and rewrites a wrapper that still names an older backup location.

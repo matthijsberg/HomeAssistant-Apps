@@ -23,14 +23,22 @@ sources:
 ## Layers
 1. **Home Assistant backup** of `addon_config`, excluding rebuildable data
    (`backup_exclude`: shared venv, project/dashboard `node_modules`, profile LSP
-   runtimes, `.cache`, `.npm`). First start after restore rebuilds them (network needed).
+   runtimes, `.cache`, `.npm`, and since 2.8.1 `.hermes/cache` and
+   `.hermes/profiles/*/cache`). First start after restore rebuilds them (network needed).
 2. **Hermes pre-update backups**: each `<profile>/backups` is a symlink to
-   `/backup/hermes/<profile>`, so Hermes' own backups land on HA backup storage.
+   `/share/hermes/backups/<profile>` (since 2.8.1; `run.sh` repoints links that still
+   go to the old `/backup/hermes`), so Hermes' own backups land outside the App.
 3. **Periodic archives** (`enable_periodic_backups`): every
    `periodic_backup_interval_hours` (default 24) a `tar.gz` per profile is written
-   to `/backup/hermes/<profile>/`, keeping `periodic_backup_keep_count` (default 7).
+   to `/share/hermes/backups/<profile>/`, keeping `periodic_backup_keep_count` (default 7).
    Excludes `backups`, `logs`, `venv`, `node_modules`, `.cache`, `lsp`, sockets/FIFOs.
-4. **Manual**: `hermes backup` defaults `--output` to `/backup/hermes`.
+4. **Manual**: `hermes backup` defaults `--output` to `/share/hermes/backups`.
+
+## No `/backup` map (since 2.8.1)
+The App does not map Home Assistant's `/backup` directory, so a compromised agent
+cannot delete or rewrite Home Assistant backups. `/share` gives the same survival
+properties (outside the container, kept on uninstall). Pre-2.8.1 archives in
+`/backup/hermes` are not migrated automatically (the App can no longer reach them).
 
 ## Database consistency (since 2.5.0)
 Every `*.db`, `*.sqlite`, `*.sqlite3` in the profile is snapshotted with SQLite's

@@ -42,6 +42,83 @@ def calculate_carnot_cop(
     return round(max(min_cop, min(max_cop, cop)), 2)
 
 
+# Measured seasonal CV COP per outdoor temperature (net heat / electricity, defrost included).
+# Single Source of Truth shared by Layer 2 calibration (learned_forecaster) and Layer 3 planning (space_heating_policy).
+MEASURED_CV_COP_CURVE = ((-2.0, 2.42), (2.0, 2.64), (6.0, 3.56), (10.0, 4.52), (14.0, 5.48))
+MEASURED_CV_COP_BOUNDS = (1.8, 6.0)
+
+
+def calculate_measured_cv_cop(
+    outdoor_temp_c: float,
+    curve: Tuple[Tuple[float, float], ...] = MEASURED_CV_COP_CURVE,
+    bounds: Tuple[float, float] = MEASURED_CV_COP_BOUNDS,
+) -> float:
+    """
+    Measured heat-pump COP for space heating at this outdoor temperature (piecewise linear interpolation,
+    extrapolated linearly outside the curve endpoints and clamped to bounds).
+    """
+    pts = curve
+    t = float(outdoor_temp_c)
+    if t <= pts[0][0]:
+        (t0, c0), (t1, c1) = pts[0], pts[1]
+    elif t >= pts[-1][0]:
+        (t0, c0), (t1, c1) = pts[-2], pts[-1]
+    else:
+        k = next(i for i in range(len(pts) - 1) if pts[i][0] <= t <= pts[i + 1][0])
+        (t0, c0), (t1, c1) = pts[k], pts[k + 1]
+    cop = c0 + (c1 - c0) * (t - t0) / (t1 - t0)
+    lo, hi = bounds
+    return round(max(lo, min(hi, cop)), 2)
+
+
+# Shared CV cold-start, defrost & LWT boost physics (Layer 0 SOT shared by
+# lockout_economics, space_heating_policy, and dhw_policy).
+STARTUP_SURGE_LOSS_FRACTION: float = 0.35      # Fraction of startup surge electricity lost to elevated LWT / ramp COP drop
+HYDRONIC_LOOP_REHEAT_KWH_TH: float = 0.25      # Pipe/buffer/HX standby cooling loss per full compressor stop
+COLD_START_DEFROST_START_C: float = 4.0        # Onset of cold-start frosting ramp (°C)
+COLD_START_DEFROST_FULL_C: float = 1.0         # Full cold-start defrost penalty temperature (°C)
+COLD_START_DEFROST_MIN_KWH: float = 0.35       # Full extra electrical kWh lost to cold-start defrost + reverse extraction
+LWT_COP_SENSITIVITY_PER_K_ROOM: float = 0.09   # ~9% COP penalty per +1 K room boost (~+4 K LWT lift)
+
+
+def cv_cold_start_defrost_kwh(t_out_c: float, defrost_extra_kwh: float = 0.23) -> float:
+    """Smooth physical ramp: 0 kWh at >= 4.0 °C -> max(0.35, 1.5 * defrost_extra_kwh) at <= 1.0 °C."""
+    t = float(t_out_c)
+    if t >= COLD_START_DEFROST_START_C:
+        return 0.0
+    span = COLD_START_DEFROST_START_C - COLD_START_DEFROST_FULL_C
+    frac = min(1.0, max(0.0, (COLD_START_DEFROST_START_C - t) / span))
+    return frac * max(COLD_START_DEFROST_MIN_KWH, 1.5 * max(0.0, float(defrost_extra_kwh)))
+
+
+def cv_cold_start_waste_kwh(
+    t_out_c: float,
+    startup_surge_extra_kwh: float,
+    cop_cv: float,
+    defrost_extra_kwh: float = 0.23,
+) -> float:
+    """Total non-useful electrical energy (kWh_el) wasted by breaking continuous CV modulation."""
+    return (
+        STARTUP_SURGE_LOSS_FRACTION * max(0.0, float(startup_surge_extra_kwh))
+        + (HYDRONIC_LOOP_REHEAT_KWH_TH / max(1.0, float(cop_cv)))
+        + cv_cold_start_defrost_kwh(t_out_c, defrost_extra_kwh=defrost_extra_kwh)
+    )
+
+
+def calculate_cv_effective_cop(
+    outdoor_temp_c: float,
+    room_boost_k: float = 0.0,
+    curve: Tuple[Tuple[float, float], ...] = MEASURED_CV_COP_CURVE,
+    bounds: Tuple[float, float] = MEASURED_CV_COP_BOUNDS,
+) -> float:
+    """Measured CV COP adjusted smoothly for LWT lift required during SG3 room buffering."""
+    base_cop = calculate_measured_cv_cop(outdoor_temp_c, curve=curve, bounds=bounds)
+    boost = max(0.0, float(room_boost_k))
+    if boost <= 1e-6:
+        return base_cop
+    return round(max(1.5, base_cop / (1.0 + LWT_COP_SENSITIVITY_PER_K_ROOM * boost)), 2)
+
+
 _LOGGED_COP_FALLBACK = False
 _LOGGED_POWER_FALLBACK = False
 

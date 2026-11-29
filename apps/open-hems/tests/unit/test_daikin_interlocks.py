@@ -173,12 +173,12 @@ def test_daikin_actuator_implements_iactuator_controller_contract():
     assert issubclass(DaikinActuator, IActuatorController)
 
     # 2. Test apply_smart_grid_mode directly across modes:
-    # SG1 (forced_off / Spitsblok): S10S=False, S11S=True, CV=False
+    # SG1 (forced_off / Spitsblok): S10S=False, S11S=True, CV=True (relay-only lockout; 0 P1P2 writes)
     ok_sg1 = actuator.apply_smart_grid_mode("SG1")
     assert ok_sg1 is True
     assert executed_switches["s10s"] is False
     assert executed_switches["s11s"] is True
-    assert executed_switches["cv_master"] is False
+    assert executed_switches["cv_master"] is True
     assert actuator.last_actuation_result is not None
     assert actuator.last_actuation_result.effective_mode == "forced_off"
 

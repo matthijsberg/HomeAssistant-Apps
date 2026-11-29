@@ -9,6 +9,7 @@ import pytest
 from datetime import datetime, timezone
 from models.physics import (
     calculate_carnot_cop,
+    calculate_measured_cv_cop,
     dhw_cop,
     dhw_heat_delivered_kwh,
     dhw_step,
@@ -42,6 +43,18 @@ def test_calculate_carnot_cop_bounds():
 
     cop_extreme_mild = calculate_carnot_cop(outdoor_temp_c=25.0, flow_temp_c=28.0)
     assert cop_extreme_mild == 6.8
+
+
+def test_calculate_measured_cv_cop_matches_empirical_curve():
+    """Verify measured CV COP breakpoints, frost accuracy, and clamping."""
+    assert calculate_measured_cv_cop(-2.0) == 2.42
+    assert calculate_measured_cv_cop(2.0) == 2.64
+    assert calculate_measured_cv_cop(6.0) == 3.56
+    assert calculate_measured_cv_cop(10.0) == 4.52
+    assert calculate_measured_cv_cop(14.0) == 5.48
+    assert calculate_measured_cv_cop(0.0) == 2.53
+    assert calculate_measured_cv_cop(-30.0) == 1.8
+    assert calculate_measured_cv_cop(30.0) == 6.0
 
 
 def test_dhw_cop_monotonic_decrease_with_tank_temp():

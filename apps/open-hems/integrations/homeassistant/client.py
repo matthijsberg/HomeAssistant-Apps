@@ -7,6 +7,7 @@ Handles all HTTP communications, entity discovery, and service calls to Home Ass
 import os
 import ssl
 import json
+import time
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -191,6 +192,7 @@ def push_ha_state(entity_id: str, state: Any, attributes: Optional[Dict[str, Any
 def make_daikin_ha_actuator(
     states_map: Optional[Dict[str, Dict[str, Any]]] = None,
     dispatch_state: Optional[Any] = None,
+    verify_cv_off: bool = False,
 ) -> DaikinActuator:
     """
     Creates a configured DaikinActuator delegating select, switch and climate calls to Home Assistant Core.
@@ -231,21 +233,39 @@ def make_daikin_ha_actuator(
         return True
 
     def switch_caller(switch_name: str, state: bool):
-        # Strict Relay-Only Mandate: Open HEMS ONLY controls the physical Smart Grid relays (S10S / S11S).
-        # It must NEVER touch switch.hc_mode_altherma_on (cv_master) on the Daikin P1P2 bus.
-        if switch_name == "cv_master":
-            if dispatch_state:
-                dispatch_state.set(CV_FORCED_OFF_KEY, False)
-            return True
         entity_map = {
             "s10s": "switch.warmtepomp_smart_grid_1_s10s",
             "s11s": "switch.warmtepomp_smart_grid_2_s11s",
+            "cv_master": "switch.hc_mode_altherma_on",
         }
         eid = entity_map.get(switch_name)
         if not eid:
             return True
         curr_raw = states_map.get(eid, {}).get("state")
         curr_state = (curr_raw == "on")
+
+        # Hydraulic DHW Interlock for CV master (switch.hc_mode_altherma_on):
+        # Turned OFF exclusively during SG4 DHW runs (preventing 2-9 kW BUH from firing on CV)
+        # and restored ON if and only if Open HEMS was the party that turned it off (CV_FORCED_OFF_KEY).
+        if switch_name == "cv_master":
+            forced_off_by_us = bool(dispatch_state.get(CV_FORCED_OFF_KEY, False)) if dispatch_state else False
+            if state:
+                # Restoring ON: strictly respect user manual shutdown ('uit = uit')
+                if not forced_off_by_us:
+                    return True
+                if curr_state:
+                    if dispatch_state:
+                        dispatch_state.set(CV_FORCED_OFF_KEY, False)
+                    return True
+                if curr_raw in (None, "unknown", "unavailable"):
+                    raise RuntimeError(f"{eid} is {curr_raw}; CV-herstel overgeslagen (blijft gewapend)")
+            else:
+                # Isolating OFF for SG4: if already OFF, do NOT claim ownership if user turned it off
+                if curr_raw in (None, "unknown", "unavailable"):
+                    raise RuntimeError(f"{eid} is {curr_raw}; hydraulische isolatie voor SG4 afgebroken")
+                if not curr_state:
+                    return True
+
         if curr_state == state:
             # Idempotent guard: switch already in desired state
             if switch_name in ("s10s", "s11s") and dispatch_state:
@@ -262,10 +282,25 @@ def make_daikin_ha_actuator(
         ok = call_ha_service("switch", service, {"entity_id": eid})
         if not ok:
             raise RuntimeError(f"Home Assistant service call mislukt voor {eid} -> {service}")
+        # Break-before-make safety entering SG4: verify P1P2 bus echoes CV master OFF before SG4 relay closes.
+        if switch_name == "cv_master" and not state and verify_cv_off:
+            confirmed_off = False
+            for _ in range(10):
+                time.sleep(0.5)
+                live_st = (get_ha_states_map() or {}).get(eid, {}).get("state")
+                if live_st == "off":
+                    confirmed_off = True
+                    break
+            if not confirmed_off:
+                if dispatch_state:
+                    dispatch_state.set(CV_FORCED_OFF_KEY, True)
+                raise RuntimeError(f"{eid} bleef na 5s niet 'off' op de P1P2-bus; SG4 afgebroken (break-before-make)")
         states_map[eid] = {"state": "on" if state else "off"}
         writes.append((eid, "on" if state else "off"))
         if switch_name in ("s10s", "s11s") and dispatch_state:
             dispatch_state.set(f"last_dispatched_{switch_name}", state)
+        if switch_name == "cv_master" and dispatch_state:
+            dispatch_state.set(CV_FORCED_OFF_KEY, not state)
         return True
 
     def climate_caller(climate_name: str, temp: float):

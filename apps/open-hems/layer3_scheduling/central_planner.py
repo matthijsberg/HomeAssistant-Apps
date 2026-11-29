@@ -20,6 +20,7 @@ Concurrency & ownership contract:
 """
 
 import math
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Set
 from models.canonical import (
     StandardizedState,
@@ -30,8 +31,14 @@ from models.canonical import (
     DeviceSlotDispatch,
     Quality,
 )
+from layer2_calibration.temp_power_model import TempPowerModel
 from layer3_scheduling.peak_detection import (
     detect_dynamic_price_peaks
+)
+from layer3_scheduling.lockout_economics import (
+    DHW_LOCKOUT_COMFORT_MIN_C,
+    effective_peak_lockout_settings,
+    evaluate_peak_lockout_economics,
 )
 from layer1_data_collection.sanitizer import CleanTelemetryFrame
 from layer3_scheduling.plan_store import get_plan_store, PlanStore
@@ -210,6 +217,49 @@ class CentralPlanner:
                     s.net_import_kw = round(s.net_import_kw + b.power_kw, 3)
         return summary
 
+    @staticmethod
+    def _suppressed_slot_indices(
+        slots: List[Any],
+        suppressed_mode_windows: Optional[List[Dict[str, Any]]],
+    ) -> Dict[str, Set[int]]:
+        """Resolves per-mode suppressed slot indices from Layer 4 override windows (pure timestamp check)."""
+        out: Dict[str, Set[int]] = {
+            "forced_off": set(),
+            "advised_on": set(),
+            "forced_on": set(),
+            "max_on": set(),
+        }
+        if not suppressed_mode_windows:
+            return out
+        parsed: List[tuple] = []
+        for item in suppressed_mode_windows:
+            if not isinstance(item, dict):
+                continue
+            until_raw = item.get("until_iso")
+            if not until_raw:
+                continue
+            try:
+                until_dt = datetime.fromisoformat(str(until_raw).replace("Z", "+00:00"))
+                if until_dt.tzinfo is None:
+                    until_dt = until_dt.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                continue
+            modes = {str(m).strip().lower() for m in (item.get("suppressed_modes") or [])}
+            if modes:
+                parsed.append((modes, until_dt))
+        if not parsed:
+            return out
+        for i, s in enumerate(slots):
+            s_dt = s.dt
+            if s_dt.tzinfo is None:
+                s_dt = s_dt.replace(tzinfo=timezone.utc)
+            for modes, until_dt in parsed:
+                if s_dt < until_dt:
+                    for m in modes:
+                        if m in out:
+                            out[m].add(i)
+        return out
+
     @classmethod
     def plan(
         cls,
@@ -226,6 +276,10 @@ class CentralPlanner:
         battery_context: Optional[Dict[str, Any]] = None,
         dhw_policy_params: Optional[DhwPolicyParams] = None,
         dhw_engine: Optional[str] = None,
+        suppressed_mode_windows: Optional[List[Dict[str, Any]]] = None,
+        min_lockout_saving_pct: Optional[float] = None,
+        sg3_comfort_setpoint_c: Optional[float] = None,
+        initial_cv_running: Optional[bool] = None,
     ) -> CanonicalDispatchPlan:
         """
         Executes central optimization and returns the single authoritative CanonicalDispatchPlan.
@@ -295,9 +349,199 @@ class CentralPlanner:
             past_continuous_lockout_mins=past_continuous_lockout_mins,
             mins_since_last_lockout=mins_since_last_lockout
         )
+
+        # 1b. External/manual override suppression & dynamic A/B lockout cost evaluation
+        suppressed_by_mode = cls._suppressed_slot_indices(slots, suppressed_mode_windows)
+        suppressed_forced_off = suppressed_by_mode["forced_off"]
+        suppressed_advised_on = suppressed_by_mode["advised_on"]
+        suppressed_dhw_forced = suppressed_by_mode["forced_on"] | suppressed_by_mode["max_on"]
+
+        min_saving_pct = (
+            float(min_lockout_saving_pct)
+            if min_lockout_saving_pct is not None
+            else effective_peak_lockout_settings(cfg)["min_saving_pct"]
+        )
+        tp_model = TempPowerModel.from_dict((model_parameters or {}).get("cv_temp_power_model"))
+        outdoor_series = [float(s.outdoor_temp_c) for s in slots]
+        price_series = [float(s.price_all_in) for s in slots]
+        solar_series = [float(s.solar_kw) for s in slots]
+        unalloc_series = [float(s.unallocated_kw) for s in slots]
+        solar_rad_series = [float(s.solar_rad_w_m2) for s in slots]
+
+        in_flight_lockout_view = target_store.get_in_flight_run(now=now)
+        dhw_completion_slots = 0
+        if getattr(frame, "is_dhw_enabled", True) and current_dhw_temp is not None:
+            in_flight_t = (
+                float(in_flight_lockout_view.get("target_temp_c", spec.target_setpoint_c))
+                if in_flight_lockout_view
+                else None
+            )
+            dhw_need_active = bool(
+                dhw_compressor_running
+                or in_flight_lockout_view is not None
+                or float(current_dhw_temp) < DHW_LOCKOUT_COMFORT_MIN_C - 1e-6
+            )
+            dhw_comp_target = max(
+                DHW_LOCKOUT_COMFORT_MIN_C,
+                in_flight_t if in_flight_t is not None else float(spec.target_setpoint_c),
+            )
+            if dhw_need_active and float(current_dhw_temp) < dhw_comp_target - DHW_TARGET_HYSTERESIS_C:
+                deg_per_slot = max(0.5, IN_FLIGHT_DEG_PER_SLOT * (step_mins / 15.0))
+                dhw_completion_slots = max(
+                    1,
+                    min(8, math.ceil((dhw_comp_target - float(current_dhw_temp)) / deg_per_slot)),
+                )
+
+        for peak_obj in dynamic_peaks:
+            if not peak_obj.get("is_hard_lockout"):
+                continue
+            hs = int(peak_obj.get("hard_start_idx", -1))
+            he = int(peak_obj.get("hard_end_idx", -1))
+            s_i = int(peak_obj.get("start_idx", 0))
+            e_i = int(peak_obj.get("end_idx", -1))
+            if hs < 0 or he < hs:
+                continue
+
+            # (a) Manual override suppression: if any part of this peak cluster overlaps a
+            #     manually overridden forced_off window, downgrade the entire crest so no
+            #     replacement forced_off block is scheduled later in the same peak wave.
+            if any(k in suppressed_forced_off for k in range(s_i, min(n_slots, e_i + 1))):
+                peak_obj["is_hard_lockout"] = False
+                peak_obj["severity"] = "SOFT_ADVICE"
+                peak_obj["severity_label"] = "Handmatig overschreven (doorlopen)"
+                peak_obj["override_suppressed"] = True
+                peak_obj["hard_start_idx"] = -1
+                peak_obj["hard_end_idx"] = -1
+                peak_obj["hard_start_time"] = None
+                peak_obj["hard_end_time"] = None
+                peak_obj["hard_duration_mins"] = 0
+                for k in range(s_i, min(n_slots, e_i + 1)):
+                    if k in slot_lockout_map:
+                        slot_lockout_map[k]["is_hard_lockout"] = False
+                        slot_lockout_map[k]["severity"] = "SOFT_ADVICE"
+                        slot_lockout_map[k]["severity_label"] = "Handmatig overschreven (doorlopen)"
+                        slot_lockout_map[k]["override_suppressed"] = True
+                continue
+
+            # (a2) Rule 2 — Finish active/comfort DHW run first, THEN check CV comfort and
+            #      engage forced_off for the remaining peak window if comfort & economics allow.
+            peak_dhw_slots: Set[int] = set()
+            if dhw_completion_slots > 0 and hs < dhw_completion_slots:
+                trim_end = min(he, dhw_completion_slots - 1)
+                for k in range(hs, trim_end + 1):
+                    if k in slot_lockout_map:
+                        slot_lockout_map[k]["is_hard_lockout"] = False
+                        slot_lockout_map[k]["severity"] = "SOFT_ADVICE"
+                        slot_lockout_map[k]["severity_label"] = "DHW-run afmaken vóór spitsblok"
+                        slot_lockout_map[k]["dhw_deferred_lockout"] = True
+                hs_after_dhw = dhw_completion_slots
+                min_remaining_slots = max(1, int(round(30.0 / max(1, step_mins))))
+                if hs_after_dhw > he or (he - hs_after_dhw + 1) < min_remaining_slots:
+                    peak_obj["is_hard_lockout"] = False
+                    peak_obj["severity"] = "SOFT_ADVICE"
+                    peak_obj["severity_label"] = "DHW-run afmaken (geen resterend spitsblok)"
+                    peak_obj["dhw_deferred_slots"] = dhw_completion_slots
+                    peak_obj["hard_start_idx"] = -1
+                    peak_obj["hard_end_idx"] = -1
+                    peak_obj["hard_start_time"] = None
+                    peak_obj["hard_end_time"] = None
+                    peak_obj["hard_duration_mins"] = 0
+                    for k in range(s_i, min(n_slots, e_i + 1)):
+                        if k in slot_lockout_map:
+                            slot_lockout_map[k]["is_hard_lockout"] = False
+                            slot_lockout_map[k]["severity"] = "SOFT_ADVICE"
+                            slot_lockout_map[k]["severity_label"] = peak_obj["severity_label"]
+                    continue
+                hs = hs_after_dhw
+                peak_dhw_slots = set(range(0, hs))
+                peak_obj["hard_start_idx"] = hs
+                peak_obj["hard_start_time"] = slots[hs].label if hs < n_slots else peak_obj.get("hard_start_time")
+                peak_obj["hard_duration_mins"] = (he - hs + 1) * step_mins
+                peak_obj["dhw_deferred_slots"] = dhw_completion_slots
+
+            # (b) Solid dynamic A/B cost comparison + CV comfort gate + recovery headroom check
+            econ = evaluate_peak_lockout_economics(
+                hard_start_idx=hs,
+                hard_end_idx=he,
+                outdoor_temps_c=outdoor_series,
+                prices_eur=price_series,
+                solar_kw=solar_series,
+                unallocated_kw=unalloc_series,
+                wind_speeds_ms=frame.wind_speeds,
+                solar_radiation_w_m2=solar_rad_series,
+                current_room_temp_c=frame.current_room_temp,
+                current_floor_temp_c=frame.current_floor_temp,
+                target_room_temp_c=frame.target_room_temp,
+                is_heating_enabled=frame.is_space_heating_enabled,
+                step_hours=step_hours,
+                temp_power_model=tp_model,
+                tariff_provider=tp,
+                min_saving_pct=min_saving_pct,
+                is_in_flight_continuation=(hs == 0 and past_continuous_lockout_mins > 0),
+                dhw_slots=peak_dhw_slots,
+            )
+            peak_obj["economics"] = econ.to_dict()
+            peak_obj["expected_saving_eur"] = round(econ.saving_eur, 4)
+            peak_obj["expected_saving_pct"] = round(econ.saving_pct, 2)
+            if not econ.should_lockout:
+                peak_obj["is_hard_lockout"] = False
+                peak_obj["severity"] = "SOFT_ADVICE"
+                if econ.blocked_by == "cv_comfort_start":
+                    peak_obj["severity_label"] = "CV Comfortpoort bij start (doorlopen)"
+                elif econ.blocked_by == "cv_comfort_min":
+                    peak_obj["severity_label"] = "CV Comfortgrens tijdens blok (doorlopen)"
+                elif econ.blocked_by == "insufficient_recovery_headroom":
+                    peak_obj["severity_label"] = "Onvoldoende inhaalcapaciteit bij kou (doorlopen)"
+                else:
+                    peak_obj["severity_label"] = (
+                        f"Economisch Blokadvies ({econ.saving_pct:.1f}% <= {econ.effective_threshold_pct:.0f}%)"
+                    )
+                peak_obj["hard_start_idx"] = -1
+                peak_obj["hard_end_idx"] = -1
+                peak_obj["hard_start_time"] = None
+                peak_obj["hard_end_time"] = None
+                peak_obj["hard_duration_mins"] = 0
+                for k in range(s_i, min(n_slots, e_i + 1)):
+                    if k in slot_lockout_map:
+                        slot_lockout_map[k]["is_hard_lockout"] = False
+                        slot_lockout_map[k]["severity"] = "SOFT_ADVICE"
+                        slot_lockout_map[k]["severity_label"] = peak_obj["severity_label"]
+                        slot_lockout_map[k]["economics"] = peak_obj["economics"]
+            else:
+                for k in range(s_i, min(n_slots, e_i + 1)):
+                    if k in slot_lockout_map:
+                        slot_lockout_map[k]["economics"] = peak_obj["economics"]
+
         # Single per-slot truth for every consumer (DP, baseline, space heating, battery, dispatch)
         # Invariant: hard lockouts are strictly restricted to verified EPEX Day-Ahead slots.
-        # Forecast slots (> Day-Ahead) remain informative only and never trigger forced lockouts.
+        # Forecast slots (> Day-Ahead) remain informative only and never trigger forced lockouts
+        # or SpaceHeating pre-heating for phantom forecast lockouts.
+        for k, v in list(slot_lockout_map.items()):
+            if v.get("is_hard_lockout") and getattr(slots[k], "price_quality", Quality.GOOD) == Quality.FORECAST:
+                v["is_hard_lockout"] = False
+                v["severity"] = "SOFT_ADVICE"
+                v["severity_label"] = "Prijsprognose (geen harde spitsblokkade)"
+        for peak_obj in dynamic_peaks:
+            if not peak_obj.get("is_hard_lockout"):
+                continue
+            hs_p = int(peak_obj.get("hard_start_idx", -1))
+            he_p = int(peak_obj.get("hard_end_idx", -1))
+            if hs_p >= 0 and he_p >= hs_p:
+                valid_hard = [
+                    idx for idx in range(hs_p, min(n_slots, he_p + 1))
+                    if getattr(slots[idx], "price_quality", Quality.GOOD) != Quality.FORECAST
+                ]
+                if not valid_hard:
+                    peak_obj["is_hard_lockout"] = False
+                    peak_obj["severity"] = "SOFT_ADVICE"
+                    peak_obj["hard_start_idx"] = -1
+                    peak_obj["hard_end_idx"] = -1
+                    peak_obj["hard_duration_mins"] = 0
+                else:
+                    peak_obj["hard_start_idx"] = valid_hard[0]
+                    peak_obj["hard_end_idx"] = valid_hard[-1]
+                    peak_obj["hard_duration_mins"] = len(valid_hard) * step_mins
+
         hard_slots: Set[int] = {
             k for k, v in slot_lockout_map.items()
             if v.get("is_hard_lockout") and getattr(slots[k], "price_quality", Quality.GOOD) != Quality.FORECAST
@@ -312,6 +556,7 @@ class CentralPlanner:
         planned_dhw_slots: List[int] = []
         autonomous_dhw_slots: Set[int] = set()
         slot_run_target: Dict[int, float] = {}
+        slot_policy_modes: Dict[int, str] = {}
         dhw_kw_by_slot: Optional[List[float]] = None   # daikin_first: expected DHW power per slot from the policy
         planned_mode = "normal"
         daytime_arbitrage_audit: Dict[str, Any] = {}
@@ -347,7 +592,7 @@ class CentralPlanner:
         elif dhw_engine == "daikin_first":
             # ADR-006: rule-based Daikin-first policy; the plan is the rollout of the rules.
             # The in-flight run (owned by Layer 4) is only read, as the starting state of the rollout.
-            in_flight = target_store.get_in_flight_run()
+            in_flight = target_store.get_in_flight_run(now=now)
             in_flight_target = float(in_flight.get("target_temp_c", spec.target_setpoint_c)) if in_flight else None
             policy_res = plan_dhw(
                 slots=slots,
@@ -360,6 +605,8 @@ class CentralPlanner:
                 params=dhw_policy_params,
                 compressor_heating=dhw_compressor_running,
                 in_flight_target_c=in_flight_target,
+                suppressed_forced_slots=suppressed_dhw_forced,
+                is_space_heating_enabled=frame.is_space_heating_enabled,
             )
             dhw_summary = policy_result_to_summary(
                 policy_res, slots, current_dhw_temp, spec=spec, dynamic_peaks=dynamic_peaks,
@@ -369,13 +616,15 @@ class CentralPlanner:
             planned_dhw_slots = list(policy_res.forced_slots)
             autonomous_dhw_slots = set(policy_res.autonomous_slots)
             slot_run_target = {k: t for k, t in enumerate(policy_res.slot_targets) if t is not None}
+            slot_policy_modes: Dict[int, str] = {k: m for k, m in enumerate(policy_res.slot_modes)}
             dhw_kw_by_slot = list(policy_res.slot_dhw_kw)
             daytime_arbitrage_audit = dhw_summary.decision_details or {}
         else:
             planner_mode = get_dhw_planner_mode(model_parameters)
+            slot_policy_modes = {}
 
             # Read-only view of the in-flight run commitment (owned by Layer 4)
-            in_flight = target_store.get_in_flight_run()
+            in_flight = target_store.get_in_flight_run(now=now)
             in_flight_slots = 0
             in_flight_target_c = spec.target_setpoint_c
             if in_flight:
@@ -492,8 +741,12 @@ class CentralPlanner:
                 daytime_arbitrage_audit["shadow_comparison"] = shadow_record
 
         # Defensive: the DP is lockout-aware, so this must never drop anything.
-        final_dhw_slots = [s_idx for s_idx in planned_dhw_slots if s_idx not in hard_slots]
-        if len(final_dhw_slots) != len(planned_dhw_slots):
+        # Also honor active external manual overrides on forced_on / max_on slots.
+        final_dhw_slots = [
+            s_idx for s_idx in planned_dhw_slots
+            if s_idx not in hard_slots and s_idx not in suppressed_dhw_forced
+        ]
+        if any(s_idx in hard_slots for s_idx in planned_dhw_slots):
             validation_issues.append("DHW: geplande run viel in harde spitsblokkade en is verwijderd")
         final_dhw_set = set(final_dhw_slots)
 
@@ -519,6 +772,12 @@ class CentralPlanner:
             is_buffering=frame.is_buffering,
             unallocated_kw=[s.unallocated_kw for s in slots],
             tariff_provider=tp,
+            suppressed_preheat_slots=suppressed_advised_on,
+            forced_dhw_slots=final_dhw_set,
+            autonomous_dhw_slots=autonomous_dhw_slots,
+            sg3_comfort_setpoint_c=sg3_comfort_setpoint_c,
+            initial_cv_running=initial_cv_running,
+            model_parameters=model_parameters,
         )
 
         # 5. Assemble Canonical Dispatch Slots (with strict 6-state taxonomy)
@@ -563,7 +822,9 @@ class CentralPlanner:
                 run_target = None
             elif is_forced_dhw:
                 tgt = run_target if run_target is not None else spec.target_setpoint_c
-                if tgt >= BOOST_RUN_THRESHOLD_C:
+                pol_m = slot_policy_modes.get(i)
+                is_max_mode = (pol_m == "max_on") if pol_m else (tgt >= BOOST_RUN_THRESHOLD_C)
+                if is_max_mode:
                     state = StandardizedState.MAX_ON
                     mode_lbl = f"Maximaal aan (doorverwarmen tot {tgt:.1f}°C)"
                     desc = f"Maximaal aan ({s.label}): Buffer doorverwarmen naar {tgt:.1f}°C · Vermogen {dhw_kw:.2f} kW elektrisch."
@@ -650,6 +911,8 @@ class CentralPlanner:
                 "heating_average_cop": heating_plan.average_cop,
                 "preheat_hours": heating_plan.preheat_hours,
                 "lockout_hours": heating_plan.lockout_hours,
+                "min_lockout_saving_pct": min_saving_pct,
+                "active_override_suppressions_count": len(suppressed_mode_windows or []),
                 "min_projected_room_temp_c": heating_plan.min_projected_room_temp_c,
                 "max_projected_room_temp_c": heating_plan.max_projected_room_temp_c
             }

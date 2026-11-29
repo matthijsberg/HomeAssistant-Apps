@@ -33,11 +33,13 @@ says nothing about which upstream fixes are present.
 | 2.0.0 – 2.1.0 | upstream **v1.3.0** (`05b4ee7`) | Fork point. HA user sync, MCP, sensors, voice skill added. |
 | 2.2.0 | partial hand-port of v1.3.1/v1.3.2 | `api-server.sh` credential validation, `backup_exclude`, `hermes-gateway` symlink, owned `.env` keys. Gateway supervisor stack **not** ported. |
 | 2.4.0 | full port of **v1.3.1 → v1.3.4** (`d6de622`) | Gateway supervisor/launcher/logger, `.python-version` pin + venv rebuild, `gateway.standalone` for named profiles, credential-rule translations. |
+| 2.8.0 | port of **v1.3.5 → v1.3.9** (`64cdcb5`) | Launchers taken verbatim from v1.3.10 (gateway, desktop, dashboard + fork access guard), `source-channel.py`, `/health/detailed`. Not ported: v1.3.10 persistent-home probe (fork probe differs); v1.3.9 Go retry (fork pins newer Go with checksums). |
 
 Upstream `docs/verification/` smoke records and `tests/` are **not** vendored; they
 assume upstream's `run.sh` layout. See [testing gap](#known-divergences).
 
 ## Known divergences (intentional)
+- Ingress roles per Home Assistant user (`ingress-users.py`, `panel_admin: false`).
 - `log()` helper with level filtering and timestamps replaces upstream's bare `echo`.
 - `api-server.sh` accepts `profile_env_vars` for profiles that are not in the
   `profiles` option, because HA user sync adds profiles at runtime.
@@ -45,12 +47,11 @@ assume upstream's `run.sh` layout. See [testing gap](#known-divergences).
   in `ha-user-sync.sh`.
 - `kill_port` pre-cleans stale listeners and the WhatsApp bridge (port 3000) before
   the primary gateway starts.
-- Dashboards are supervised and restarted (upstream starts them once).
-- The dashboard launch imports `hermes_bootstrap` first (see
-  [python-runtime](python_runtime.md)).
+- Dashboards are supervised and restarted (upstream starts them once). Their
+  session token and a proxy secret are minted by `run.sh` (since 2.8.0), so a
+  restart needs no nginx reload; `dashboard-launcher.py` adds the access guard.
 - Upstream helper `cleanup_gateway_descendants` is unused upstream and was not ported.
-- `gateway-launcher.py` imports `hermes_bootstrap` before masking the Hermes root
-  (fixes lazy backends on self-managed Hermes); the venv probe disables lazy installs.
+- The venv probe disables lazy installs (upstream 1.3.10 probes the persistent home instead).
 - Ports come from persistent per-name slots, not the profile index (identical on a
   fresh install, so upstream's port tests still pass).
 - `ADDON_VERSION` comes from Supervisor's `BUILD_VERSION`, falling back to the manifest

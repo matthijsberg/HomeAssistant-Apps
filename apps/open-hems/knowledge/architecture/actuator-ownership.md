@@ -41,6 +41,12 @@ The room thermostat buffer watchdog (`RoomThermostatBufferWatchdog`):
 * When releasing, it restores the setpoint strictly back to the user's chosen baseline.
 * Setpoint releases are never throttled or blocked by P1P2 write budget shortages.
 
+### Invariant 4: Generic External HA Override Detection & Full-Slot-Window Suppression
+When the Smart Grid mode (`input_select.warmtepomp_smart_grid_modus`, or physical relays S10S/S11S) changes in Home Assistant outside Open HEMS (`layer4_control/manual_override.py`):
+* Open HEMS detects any divergence between the live HA state and `hems_expected_option` stored in `/config/open_hems_dispatch_state.json`.
+* The overridden mode (`forced_off`, `advised_on`, `forced_on`, `max_on`, or `normal`) is suppressed for the **entire planned window** of that mode (for `forced_off`, the full macro peak cluster so no replacement block is scheduled later in the same peak wave).
+* Active suppressions are persisted across restarts and enforced in both Layer 3 (`CentralPlanner` downgrades suppressed slots immediately) and Layer 4 (actuator honors user holds and never re-triggers suppressed modes; in-flight DHW/SG3 holds are cleared upon override).
+
 ### Invariant 3: Persisted Ownership State
 Actuator ownership flags and in-flight session metadata must survive container restarts and daemon reload cycles:
 * State is persisted atomically to `/config/open_hems_dispatch_state.json`.

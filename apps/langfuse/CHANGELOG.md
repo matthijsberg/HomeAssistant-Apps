@@ -5,6 +5,25 @@ All notable changes to the `Langfuse` Home Assistant Add-on will be documented i
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.88.0] - 2026-11-29
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Update Langfuse upstream web and worker to v4.88.0 (includes v4.84.0–v4.88.0 features: org/instance public trace & session sharing disable, AI gateway redact guardrail action & unpriced usage alerts, MCP client capabilities on spans, ClickHouse Cloud JWT auth, sticky session navigation, and worker blob-export re-queue on shutdown)
+- ⬆️ Update SeaweedFS to v4.55 (`chrislusf/seaweedfs:4.55`)
+
+## 🛡️ Security
+
+- 🛡️ Includes upstream v4.84.0 security fix capping sandbox bash `timeoutMs` at 120s (`langfuse/langfuse#20611`)
+- 🛡️ Refreshed Debian Trixie OS security packages via `apt-get upgrade -y` during image build
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (gemini-4-argon) [Job: rev_b206f7d6c9, Verdict: CLEAN]
+- 🏷️ Synchronized `Dockerfile`, `build.yaml`, and `config.yaml` to v4.88.0
+
 ## [4.83.0-1] - 2026-11-29
 
 ## 🛡️ Security & Hardening

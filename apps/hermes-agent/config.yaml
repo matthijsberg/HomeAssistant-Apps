@@ -1,5 +1,5 @@
 name: Hermes Agent
-version: "2.5.0"
+version: "2.8.2"
 slug: hermes_agent
 description: "The self-improving AI agent by Nous Research with multi-user HA auto-sync, smart profile routing, HA MCP tools, and status sensors. Built on top of the original App by Wolfram Ravenwolf."
 url: "https://github.com/matthijsberg/HomeAssistant-Apps/tree/main/apps/hermes-agent"
@@ -13,8 +13,13 @@ boot: auto
 ingress: true
 ingress_port: 49169
 ingress_stream: true
+# Supervisor restarts the App when nginx (and with it run.sh) stops answering.
+watchdog: "http://[HOST]:[PORT:49169]/health"
 panel_icon: mdi:robot
 panel_title: Hermes Agent
+# Non-admin Home Assistant users may open the panel; nginx limits them to their
+# own profile's dashboard (see nginx-render.sh emit_ingress_access_maps).
+panel_admin: false
 backup_exclude:
   - .hermes/hermes-agent/venv
   - .hermes/hermes-agent/node_modules
@@ -25,7 +30,15 @@ backup_exclude:
   - lsp/pses
   - .cache
   - .npm
+  - .hermes/cache
+  - .hermes/profiles/*/cache
+  - .coding-agents/.local/bin
+  - .coding-agents/.local/share/claude
+  - .coding-agents/.cache
 hassio_api: true
+# MQTT discovery for the status sensors (credentials come from the Mosquitto App).
+services:
+  - mqtt:want
 homeassistant_api: true
 apparmor: true
 map:
@@ -33,7 +46,6 @@ map:
   - media:rw
   - share:rw
   - ssl:ro
-  - backup:rw
 ports:
   8080/tcp: null
   8443/tcp: null
@@ -43,7 +55,7 @@ ports_description:
   8443/tcp: "HTTPS: /hermes/ (agent) · /dashboard/ (web UI) · /terminal/ (shell) · /v1/ (OpenAI API) · /api/ (Sessions/Runs API) — TLS"
   9119/tcp: "Hermes Desktop remote backend — opt-in; trusted LAN/VPN/Tailscale only"
 options:
-  git_url: "https://github.com/matthijsberg/HomeAssistant-Apps/tree/main/apps/hermes-agent"
+  git_url: "https://github.com/NousResearch/hermes-agent.git"
   git_ref: ""
   git_token: ""
   auto_update: false
@@ -57,6 +69,11 @@ options:
   enable_api: false
   enable_desktop_backend: false
   access_password: ""
+  enable_claude_code: false
+  enable_antigravity: false
+  coding_agent_dirs:
+    - "/config/projects"
+    - "/config/workspace"
   env_vars:
     - name: "OPENROUTER_API_KEY"
       value: ""
@@ -69,11 +86,11 @@ options:
   periodic_backup_interval_hours: 24
   periodic_backup_keep_count: 7
 schema:
-  git_url: "https://github.com/matthijsberg/HomeAssistant-Apps/tree/main/apps/hermes-agent"
+  git_url: "url?"
   git_ref: "str?"
   git_token: "password?"
   auto_update: "bool"
-  hass_url: "https://github.com/matthijsberg/HomeAssistant-Apps/tree/main/apps/hermes-agent"
+  hass_url: "url?"
   homeassistant_token: "password?"
   hermes_home: "str?"
   profiles:
@@ -88,6 +105,10 @@ schema:
   enable_api: "bool"
   enable_desktop_backend: "bool"
   access_password: "password?"
+  enable_claude_code: "bool"
+  enable_antigravity: "bool"
+  coding_agent_dirs:
+    - "str"
   env_vars:
     - name: "match(^[A-Z_][A-Z0-9_]{0,254}$)"
       value: "str"

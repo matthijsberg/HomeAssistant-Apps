@@ -6,18 +6,29 @@
 # Consumes these arrays + scalars from the caller:
 #   PROFILE_DIRS[]          PROFILE_NAMES[]          PROFILE_PATH_PREFIX[]
 #   TTYD_HERMES_PORTS[]     TTYD_TERMINAL_PORTS[]    API_PORTS[]
-#   DASHBOARD_PORTS[]       DASHBOARD_TOKENS[]
+#   DASHBOARD_PORTS[]       DASHBOARD_TOKENS[]       DASHBOARD_PROXY_SECRET
+#   INGRESS_USER_ROWS[]     ("<ha user id> <admin 0|1> <profile|->")
 #   ENABLE_TERMINAL         ENABLE_API               ENABLE_DASHBOARD
 #   DASHBOARD_AVAILABLE
 #
 # Nothing here mutates global state. Safe to source repeatedly.
 # ─────────────────────────────────────────────────────────────────────
 
+# ttyd serves root shells without its own auth, so it listens on unix sockets
+# in a directory only root and the nginx workers (group nogroup) can enter,
+# not on 127.0.0.1 where any local user (e.g. the coding-agent user) could
+# connect.
+TTYD_SOCKET_DIR="${TTYD_SOCKET_DIR:-/run/hermes-ttyd}"
+
+ttyd_socket() {
+    printf '%s/%s-%s.sock' "$TTYD_SOCKET_DIR" "$1" "$2"
+}
+
 emit_upstreams() {
     local i
     for i in "${!PROFILE_DIRS[@]}"; do
-        printf '    upstream ttyd_hermes_%d      { server 127.0.0.1:%d; }\n' "$i" "${TTYD_HERMES_PORTS[$i]}"
-        printf '    upstream ttyd_terminal_%d    { server 127.0.0.1:%d; }\n' "$i" "${TTYD_TERMINAL_PORTS[$i]}"
+        printf '    upstream ttyd_hermes_%d      { server unix:%s; }\n' "$i" "$(ttyd_socket hermes "$i")"
+        printf '    upstream ttyd_terminal_%d    { server unix:%s; }\n' "$i" "$(ttyd_socket terminal "$i")"
         printf '    upstream hermes_api_%d       { server 127.0.0.1:%d; }\n' "$i" "${API_PORTS[$i]}"
         printf '    upstream hermes_dashboard_%d { server 127.0.0.1:%d; }\n' "$i" "${DASHBOARD_PORTS[$i]}"
     done
@@ -37,6 +48,41 @@ emit_dashboard_maps() {
         "" \$dashboard_proxy_prefix_${i};
     }
 MAP
+    done
+}
+
+# Ingress access (since 2.8.0). Only the Supervisor reaches the ingress server,
+# so its X-Remote-User-Id header identifies the Home Assistant user:
+#   admin → every profile, terminals, full dashboard
+#   user  → own profile's dashboard only, with a reduced API (dashboard-launcher.py)
+#   none  → nothing (no profile, or Home Assistant could not be asked yet)
+emit_ingress_access_maps() {
+    local row id admin profile i
+    printf '    map $http_x_remote_user_id $hermes_ingress_role {\n        default none;\n'
+    for row in "${INGRESS_USER_ROWS[@]}"; do
+        read -r id admin profile <<<"$row"
+        if [ "$admin" = 1 ]; then
+            printf '        "%s" admin;\n' "$id"
+        elif [ "$profile" != "-" ]; then
+            printf '        "%s" user;\n' "$id"
+        fi
+    done
+    printf '    }\n'
+    printf '    map $http_x_remote_user_id $hermes_ingress_profile {\n        default "";\n'
+    for row in "${INGRESS_USER_ROWS[@]}"; do
+        read -r id admin profile <<<"$row"
+        [ "$profile" != "-" ] && printf '        "%s" "%s";\n' "$id" "$profile"
+    done
+    printf '    }\n'
+    for i in "${!PROFILE_DIRS[@]}"; do
+        printf '    map $http_x_remote_user_id $hermes_ingress_allow_%d {\n        default 0;\n' "$i"
+        for row in "${INGRESS_USER_ROWS[@]}"; do
+            read -r id admin profile <<<"$row"
+            if [ "$admin" = 1 ] || [ "$profile" = "${PROFILE_NAMES[$i]}" ]; then
+                printf '        "%s" 1;\n' "$id"
+            fi
+        done
+        printf '    }\n'
     done
 }
 
@@ -71,7 +117,9 @@ PROFRED
 
     if [ "$show_terminal" = "true" ]; then
         local terminal_guard=""
-        if [ "$server_kind" != "ingress" ] && [ -z "${ACCESS_PASSWORD:-}" ]; then
+        if [ "$server_kind" = "ingress" ]; then
+            terminal_guard="if (\$hermes_ingress_role != admin) { return 403 'The terminal is only available to Home Assistant administrators.\n'; }"
+        elif [ -z "${ACCESS_PASSWORD:-}" ]; then
             terminal_guard="return 403 'Direct terminal access requires access_password to be configured in App options.\n';"
         fi
 
@@ -137,10 +185,34 @@ HLOC
             proxy_read_timeout 3600s;
             proxy_send_timeout 3600s;
         }
+
+        # Detailed readiness (upstream 1.3.5) is outside /v1/ and keeps API
+        # Bearer auth. Do not expose the whole /health/ prefix.
+        location = ${prefix}/health/detailed {
+            ${auth_off}
+            proxy_pass http://hermes_api_${i}/health/detailed;
+            proxy_http_version 1.1;
+            proxy_set_header Authorization \$http_authorization;
+            proxy_set_header Host \$host;
+            proxy_set_header X-Real-IP \$remote_addr;
+            ${proto_header}
+            proxy_buffering off;
+        }
 ALOC
     fi
 
     if [ "$show_dashboard" = "true" ]; then
+        token_guard=""
+        local access_guard="" role="admin"
+        if [ "$server_kind" != "ingress" ]; then
+            token_guard="if (\$dashboard_token_ok_${i} = 0) { return 401; }"
+        else
+            access_guard="if (\$hermes_ingress_allow_${i} = 0) { return 403 'This profile belongs to another Home Assistant user.\n'; }"
+            role="\$hermes_ingress_role"
+        fi
+        # The dashboard rejects requests without this secret, so local
+        # processes cannot reach it (or its token) on 127.0.0.1.
+        local proxy_headers="proxy_set_header X-Hermes-Proxy-Secret \"${DASHBOARD_PROXY_SECRET:-}\"; proxy_set_header X-Hermes-Role \"${role}\";"
         cat <<DHEAD
 
         # ── Profile ${i} (${PROFILE_NAMES[$i]}): dashboard ──
@@ -154,6 +226,7 @@ DHEAD
             ${auth_off}
             proxy_pass http://hermes_dashboard_${i}/api/status;
             proxy_http_version 1.1;
+            ${proxy_headers}
             proxy_set_header Host 127.0.0.1;
             proxy_set_header X-Forwarded-Host \$host;
             proxy_set_header X-Forwarded-Prefix \$dashboard_forwarded_prefix_${i};
@@ -164,16 +237,14 @@ DHEAD
         }
 DSTATUS
         fi
-        token_guard=""
-        if [ "$server_kind" != "ingress" ]; then
-            token_guard="if (\$dashboard_token_ok_${i} = 0) { return 401; }"
-        fi
         cat <<DAPI
         location ${prefix}/dashboard/api/ {
             ${auth_off}
             ${token_guard}
+            ${access_guard}
             proxy_pass http://hermes_dashboard_${i}/api/;
             proxy_http_version 1.1;
+            ${proxy_headers}
             proxy_set_header Upgrade \$http_upgrade;
             proxy_set_header Connection \$connection_upgrade;
             proxy_set_header Origin "http://127.0.0.1";
@@ -189,8 +260,10 @@ DSTATUS
         }
 
         location ${prefix}/dashboard/ {
+            ${access_guard}
             proxy_pass http://hermes_dashboard_${i}/;
             proxy_http_version 1.1;
+            ${proxy_headers}
             proxy_set_header Host 127.0.0.1;
             proxy_set_header X-Forwarded-Host \$host;
             proxy_set_header X-Forwarded-Prefix \$dashboard_forwarded_prefix_${i};

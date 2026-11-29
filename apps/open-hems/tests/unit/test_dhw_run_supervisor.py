@@ -21,18 +21,26 @@ def at(minutes: float) -> datetime:
     return T0 + timedelta(minutes=minutes)
 
 
-def test_mode_decides_the_target_not_the_slot():
+def test_mode_decides_default_target_and_honors_bounded_slot_target():
     _, sup = _sup()
-    d = sup.decide("forced_on", 55.8, 45.0, now=T0, **HEAT)
+    d = sup.decide("forced_on", None, 45.0, now=T0, **HEAT)
     assert (d.mode, d.target_temp_c, d.in_flight_action) == ("forced_on", 50.0, "armed")
     _, sup = _sup()
-    d = sup.decide("max_on", 52.3, 45.0, now=T0, **HEAT)
+    d = sup.decide("max_on", None, 45.0, now=T0, **HEAT)
     assert (d.mode, d.target_temp_c, d.in_flight_action) == ("max_on", 60.0, "armed")
+    # Dynamic comfort preheat target (e.g. 55.0 C) is honored within [elephant_setpoint_c, boost_setpoint_c]
+    _, sup = _sup()
+    d = sup.decide("forced_on", 55.0, 45.0, now=T0, **HEAT)
+    assert (d.mode, d.target_temp_c, d.in_flight_action) == ("forced_on", 55.0, "armed")
+    # Out-of-bounds target is safely clamped to boost_setpoint_c
+    _, sup = _sup()
+    d = sup.decide("forced_on", 68.0, 45.0, now=T0, **HEAT)
+    assert (d.mode, d.target_temp_c, d.in_flight_action) == ("forced_on", 60.0, "armed")
 
 
 def test_no_rearm_to_a_higher_plan_target_after_reaching_the_target():
-    # The 2026-10-10 creep: armed at 59.3 °C, re-armed at 59.9 °C. Under Daikin-first the target is 60 °C
-    # and a reached target is released, whatever the slot says.
+    # The 2026-10-10 creep: armed at 59.3 °C, re-armed at 59.9 °C. Under Daikin-first a reached target
+    # is released without re-arming.
     store, sup = _sup()
     sup.decide("max_on", 59.3, 50.0, now=T0, **HEAT)
     d = sup.decide("max_on", 59.9, 59.85, now=at(40), **HEAT)
@@ -42,9 +50,9 @@ def test_no_rearm_to_a_higher_plan_target_after_reaching_the_target():
     assert d.mode == "normal" and d.in_flight_action == "none"
 
 
-def test_50c_run_is_released_at_50_even_if_slot_says_more():
+def test_50c_run_is_released_at_50_when_armed_at_50():
     store, sup = _sup()
-    sup.decide("forced_on", 52.0, 45.0, now=T0, **HEAT)
+    sup.decide("forced_on", 50.0, 45.0, now=T0, **HEAT)
     d = sup.decide("forced_on", 52.0, 49.85, now=at(20), **HEAT)
     assert (d.mode, d.in_flight_action) == ("normal", "cleared")
 

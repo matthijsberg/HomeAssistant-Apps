@@ -67,6 +67,7 @@ FORECASTER_OWNED_KEYS = (
     "building.floor_capacity_kwh_per_k",
     "unallocated.night_baseload_floor_w",
     "solar.performance_ratio_pct",
+    "cv_temp_power_model",
     "last_trained",
     "metrics",
 )
@@ -420,6 +421,7 @@ class HybridForecastingModel:
 
         # Query 15m unallocated consumption across history
         t_start = (datetime.now(timezone.utc) - timedelta(days=days_history)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_start_30d = (datetime.now(timezone.utc) - timedelta(days=min(30, days_history))).strftime("%Y-%m-%dT%H:%M:%SZ")
         q = f"""
 SELECT mean(unallocated_w) as unalloc_w, mean(heatpump_w) as hp_w, stddev(heatpump_w) as hp_std FROM "energy_telemetry" WHERE time >= '{t_start}' GROUP BY time(15m) fill(none);
 SELECT sum(power_w)/60000.0 as cv_kwh FROM "energy_telemetry" WHERE "device_id" = 'daikin_heat_pump' AND "mode" = 'heating' AND time >= '{t_start}' GROUP BY time(1d) fill(0);
@@ -427,7 +429,10 @@ SELECT mean(temperature_c) as tout_c FROM "energy_telemetry" WHERE "device_id" =
 SELECT sum(power_w)/60000.0 as pv_kwh FROM "energy_telemetry" WHERE "device_id" = 'rooftop_solar' AND time >= '{t_start}' GROUP BY time(1d) fill(none);
 SELECT mean(temperature_c) as tank_temp FROM "energy_telemetry" WHERE "device_id" = 'dhw_tank' AND time >= '{t_start}' GROUP BY time(15m) fill(linear);
 SELECT mean(power_w)/1000.0 * 0.25 as dhw_kwh_el FROM "energy_telemetry" WHERE "device_id" = 'daikin_heat_pump' AND "mode" = 'dhw' AND time >= '{t_start}' GROUP BY time(15m) fill(0);
-SELECT mean(outdoor_temp_c) as tout_wf FROM "weather_forecast" WHERE time >= '{t_start}' GROUP BY time(1d) fill(none)
+SELECT mean(outdoor_temp_c) as tout_wf FROM "weather_forecast" WHERE time >= '{t_start}' GROUP BY time(1d) fill(none);
+SELECT mean(power_w) as cv_w_15m FROM "energy_telemetry" WHERE "device_type" = 'heat_pump' AND "mode" = 'heating' AND time >= '{t_start}' GROUP BY time(15m) fill(none);
+SELECT mean(outdoor_temp_c) as tout_15m FROM "weather_forecast" WHERE time >= '{t_start}' GROUP BY time(15m) fill(none);
+SELECT mean(power_w) as cv_w_1m FROM "energy_telemetry" WHERE "device_type" = 'heat_pump' AND "mode" = 'heating' AND time >= '{t_start_30d}' GROUP BY time(1m) fill(none)
 """
         params = {"u": "openhems", "p": pwd, "db": "openhems", "q": q, "epoch": "s"}
         url = f"http://a0d7b954-influxdb:8086/query?{urllib.parse.urlencode(params)}"
@@ -648,15 +653,14 @@ SELECT mean(outdoor_temp_c) as tout_wf FROM "weather_forecast" WHERE time >= '{t
                         tout_days[v[0]] = v[1]
             common = sorted(set(cv_days.keys()) & set(tout_days.keys()))
             x_dt, y_th_kwh, used_ts = [], [], []
-            from models.physics import calculate_carnot_cop
-            eta_carnot = float(self.params.get("heat_pump", {}).get("carnot_efficiency", 0.48))
+            from models.physics import calculate_measured_cv_cop
 
             for ts in common:
                 t_out = tout_days[ts]
                 dt_k = 19.5 - t_out
                 kwh_el = cv_days[ts]
                 if dt_k > 1.0 and kwh_el > 1.5:
-                    cop_day = calculate_carnot_cop(t_out, carnot_efficiency=eta_carnot)
+                    cop_day = calculate_measured_cv_cop(t_out)
                     kwh_th = kwh_el * cop_day
                     x_dt.append(dt_k)
                     y_th_kwh.append(kwh_th)
@@ -690,8 +694,31 @@ SELECT mean(outdoor_temp_c) as tout_wf FROM "weather_forecast" WHERE time >= '{t
                                 calibrated_c_solar = round(max(0.01, min(2.50, -float(beta[1]))), 3)
                                 has_2d = True
 
-                if not has_2d and 180.0 <= calibrated_ua_1d <= 450.0:
-                    calibrated_ua = calibrated_ua_1d
+                if not has_2d:
+                    # When PV telemetry exists (real house data) but unconstrained 2D OLS cannot separate
+                    # passive solar from clear-sky winter cold (-beta[1] <= 0), use the physics-consistent
+                    # through-origin energy balance matching SpaceHeatingPolicy:
+                    #   Q_loss_day = Q_hp_th + Q_internal (0.68 kW * 24h) + c_solar_prior * E_pv
+                    if len(results) > 3 and results[3].get("series"):
+                        pv_map_1d = {v[0]: v[1] for v in results[3]["series"][0].get("values", []) if v[1] is not None}
+                        internal_gains_kwh_day = 0.68 * 24.0
+                        c_solar_prior = 0.80
+                        bal_rows = []
+                        for ts_v, dt_v, y_v in zip(used_ts, x_dt, y_th_kwh):
+                            t_o = tout_days.get(ts_v)
+                            el_v = cv_days.get(ts_v, 0.0)
+                            if t_o is not None and t_o <= 12.0 and el_v >= 5.0 and dt_v >= 5.0:
+                                q_loss_day = y_v + internal_gains_kwh_day + c_solar_prior * float(pv_map_1d.get(ts_v, 0.0))
+                                bal_rows.append((dt_v, q_loss_day))
+                        if len(bal_rows) >= 14:
+                            s_xx = sum(d * d for d, _ in bal_rows)
+                            s_xy = sum(d * q for d, q in bal_rows)
+                            if s_xx > 1e-6:
+                                ua_bal = round((s_xy / s_xx) * 1000.0 / 24.0, 1)
+                                if 180.0 <= ua_bal <= 450.0:
+                                    calibrated_ua = ua_bal
+                    if calibrated_ua is None and 180.0 <= calibrated_ua_1d <= 450.0:
+                        calibrated_ua = calibrated_ua_1d
 
                 # Never substitute a constant for a failed fit: no plausible estimate -> no recommendation
                 has_sufficient_ua_data = calibrated_ua is not None
@@ -865,6 +892,38 @@ SELECT mean(outdoor_temp_c) as tout_wf FROM "weather_forecast" WHERE time >= '{t
             self.params.setdefault("building", {})["floor_capacity_kwh_per_k"] = round(
                 (1.0 - ewma_alpha) * old_c_floor + ewma_alpha * calibrated_c_floor, 1
             )
+
+        # 3e. Dynamic Empirical Temp-vs-Power & Defrost Model (Layer 2 self-learning)
+        if len(results) > 8 and results[7].get("series") and results[8].get("series"):
+            from layer2_calibration.temp_power_model import TempPowerModel
+            p15_map = {
+                float(r[0]): float(r[1])
+                for r in results[7]["series"][0].get("values", [])
+                if r and len(r) > 1 and r[1] is not None
+            }
+            t15_map = {
+                float(r[0]): float(r[1])
+                for r in results[8]["series"][0].get("values", [])
+                if r and len(r) > 1 and r[1] is not None
+            }
+            p1m_list = (
+                [
+                    (float(r[0]), float(r[1]))
+                    for r in results[9]["series"][0].get("values", [])
+                    if r and len(r) > 1 and r[1] is not None
+                ]
+                if (len(results) > 9 and results[9].get("series"))
+                else []
+            )
+            tp_model = TempPowerModel.fit_from_series(
+                power_15m=p15_map,
+                temp_15m=t15_map,
+                power_1m=p1m_list,
+                days_history=days_history,
+                trained_at=datetime.now(AMSTERDAM_TZ).isoformat(),
+            )
+            if tp_model.has_empirical_data:
+                self.params["cv_temp_power_model"] = tp_model.to_dict()
 
         has_pending = any(not r["auto_applied"] for r in recs)
 

@@ -82,8 +82,23 @@ class DaikinActuator(IActuatorController):
         success = True
         err = None
 
+        # Break-before-make hydraulic interlock ordering:
+        # - Entering/holding SG4 (cv_master_switch_on=False): turn CV master OFF FIRST,
+        #   and abort asserting SG4 if CV isolation fails (never expose CV to SG4 + BUH).
+        # - Leaving SG4 / normal modes (cv_master_switch_on=True): release Smart Grid relay FIRST,
+        #   and only restore CV master ON if relay release succeeded.
+        if self.switch_caller and not cmd.cv_master_switch_on:
+            try:
+                r3 = self.switch_caller("cv_master", False)
+                if r3 is False:
+                    success = False
+                    err = "cv_master turn_off returned False; SG4 aborted to prevent BUH on CV"
+            except Exception as e:
+                success = False
+                err = str(e)
+
         # 1. Smart Grid Actuation: via input_select (preferred) or direct relays
-        if self.select_caller:
+        if success and self.select_caller:
             mode_to_option = {
                 "normal": "Automatisch",
                 "forced_off": "Geforceerd uit",
@@ -104,7 +119,7 @@ class DaikinActuator(IActuatorController):
             except Exception as e:
                 success = False
                 err = str(e)
-        elif self.switch_caller:
+        elif success and self.switch_caller:
             try:
                 # S10S
                 r1 = self.switch_caller("s10s", cmd.s10s_relay_on)
@@ -117,10 +132,10 @@ class DaikinActuator(IActuatorController):
                 success = False
                 err = str(e)
 
-        # 2. Hydraulic interlock CV switch
-        if self.switch_caller:
+        # 2. Restore CV master switch AFTER SG relay has left SG4 (only when relay release succeeded)
+        if success and self.switch_caller and cmd.cv_master_switch_on:
             try:
-                r3 = self.switch_caller("cv_master", cmd.cv_master_switch_on)
+                r3 = self.switch_caller("cv_master", True)
                 if r3 is False:
                     success = False
                     err = (err + "; " if err else "") + "cv_master switch call returned False"

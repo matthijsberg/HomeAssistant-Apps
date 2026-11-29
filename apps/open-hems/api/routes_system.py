@@ -26,6 +26,12 @@ from api.infra_diagnostics import (
 from models.canonical import StandardizedState, get_state_metadata
 from layer3_scheduling.plan_store import get_plan_store
 from layer3_scheduling.dhw_policy import effective_settings as dhw_policy_settings, validate_settings_update
+from layer3_scheduling.lockout_economics import (
+    effective_peak_lockout_settings,
+    validate_peak_lockout_settings,
+)
+from layer4_control.dispatch_state import get_dispatch_state
+from layer4_control.manual_override import ManualOverrideManager
 
 def handle_get(handler, path: str, qp: dict) -> bool:
     if path == "/api/settings":
@@ -37,6 +43,8 @@ def handle_get(handler, path: str, qp: dict) -> bool:
             "status": "success",
             # Daikin-first tapwatersturing (ADR-006): effective values incl. defaults
             "dhw_policy": dhw_policy_settings(cfg),
+            # Dynamic peak lockout A/B percentage threshold (default 10%)
+            "peak_lockout": effective_peak_lockout_settings(cfg),
             # Deprecated: settings of the old optimizer (dynamic programming), only used with dhw_policy.engine = "dp"
             "dhw_optimizer": {
                 "min_run_slots": int(opt_cfg.get("min_run_slots", 2)),
@@ -176,6 +184,7 @@ def handle_get(handler, path: str, qp: dict) -> bool:
             "dynamic_peaks_count": len(plan.dynamic_peaks),
             "lockout_hours": plan.dhw_summary.spits_lockout_hours,
             "live_actuation": getattr(GLOBAL_COLLECTOR, "last_actuation", {}),
+            "manual_overrides": ManualOverrideManager(get_dispatch_state()).get_status_snapshot(),
             "state_taxonomy": {
                 state.value: get_state_metadata(state)["color_hex"] for state in StandardizedState
             }
@@ -526,6 +535,8 @@ def handle_post(handler, path: str, body: dict) -> bool:
             cfg = load_json(CONFIG_FILE)
             if "dhw_policy" in body:
                 cfg.setdefault("dhw_policy", {}).update(validate_settings_update(body["dhw_policy"]))
+            if "peak_lockout" in body:
+                cfg.setdefault("peak_lockout", {}).update(validate_peak_lockout_settings(body["peak_lockout"]))
             if "dhw_optimizer" in body and isinstance(body["dhw_optimizer"], dict):
                 opt_in = body["dhw_optimizer"]
                 cur_opt = cfg.setdefault("dhw_optimizer", {})
@@ -605,6 +616,7 @@ def handle_post(handler, path: str, body: dict) -> bool:
             handler._send_json({
                 "status": "success",
                 "dhw_policy": dhw_policy_settings(cfg),
+                "peak_lockout": effective_peak_lockout_settings(cfg),
                 "dhw_optimizer": {
                     "comfort_margin": {
                         "mode": cm_cfg.get("mode", "p95"),

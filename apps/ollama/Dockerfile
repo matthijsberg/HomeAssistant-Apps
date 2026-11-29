@@ -1,10 +1,10 @@
-FROM ollama/ollama:0.40.17
+FROM ollama/ollama:0.40.19
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG BASHIO_VERSION=v0.19.0
 
 # Install base tools and Mesa Vulkan drivers from PPA
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     curl \
     wget \
     gnupg2 \
