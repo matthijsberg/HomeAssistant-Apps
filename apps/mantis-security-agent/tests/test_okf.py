@@ -98,3 +98,36 @@ def test_okf_crud_and_bundle_exchange():
             assert "Bundle is OKF v0.2 conformant" in res.stdout
             assert "error(s)" not in res.stdout
             assert "warning(s)" not in res.stdout
+
+
+def test_query_okf_concepts_sqli_resistance():
+    """Hostile SQLi payloads in query filters must never leak rows or corrupt the DB."""
+    with tempfile.NamedTemporaryFile(suffix=".db") as tmp_db:
+        db_path = Path(tmp_db.name)
+        record_okf_concept(
+            db_path,
+            {
+                "concept_id": "inv_safe",
+                "type": "Security Invariant",
+                "title": "Parameterized Queries Only",
+                "resource": "harness/okf.py",
+                "trust_tier": "human_reviewed",
+                "tags": ["cwe-89"],
+                "frontmatter": {},
+                "body_markdown": "Always use static parameterized SQL.",
+            },
+        )
+
+        # Injection attempts in every filter argument must match 0 rows
+        assert query_okf_concepts(db_path, resource="' OR '1'='1") == []
+        assert query_okf_concepts(db_path, concept_type="Security Invariant' OR '1'='1") == []
+        assert query_okf_concepts(db_path, trust_tier="human_reviewed' OR '1'='1") == []
+        assert query_okf_concepts(db_path, resource="%; DROP TABLE okf_concepts; --") == []
+        assert query_okf_concepts(db_path, resource="%") == []
+        assert query_okf_concepts(db_path, resource="_") == []
+
+        # Table and stored row must remain intact and queryable
+        remaining = query_okf_concepts(db_path)
+        assert len(remaining) == 1
+        assert remaining[0]["concept_id"] == "inv_safe"
+        assert len(query_okf_concepts(db_path, resource="harness/okf.py", concept_type="Security Invariant", trust_tier="human_reviewed")) == 1

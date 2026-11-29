@@ -189,25 +189,32 @@ def query_okf_concepts(
     conn.row_factory = sqlite3.Row
     cur = conn.cursor()
 
-    conditions = []
-    params = []
-
+    clean_res: Optional[str] = None
+    like_res: Optional[str] = None
     if resource:
         clean_res = resource.replace("\\", "/").lstrip("/")
         escaped_res = clean_res.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        conditions.append(
-            "(resource != '' AND (resource = ? OR resource LIKE ? ESCAPE '\\' OR ? LIKE '%' || resource))"
-        )
-        params.extend([clean_res, f"%{escaped_res}%", clean_res])
-    if concept_type:
-        conditions.append("type = ?")
-        params.append(concept_type)
-    if trust_tier:
-        conditions.append("trust_tier = ?")
-        params.append(trust_tier)
+        like_res = f"%{escaped_res}%"
 
-    where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-    cur.execute(f"SELECT * FROM okf_concepts {where_clause} ORDER BY updated_at DESC", params)
+    cur.execute(
+        """
+        SELECT * FROM okf_concepts
+        WHERE (? IS NULL OR (resource != '' AND (resource = ? OR resource LIKE ? ESCAPE '\\' OR ? LIKE '%' || resource)))
+          AND (? IS NULL OR type = ?)
+          AND (? IS NULL OR trust_tier = ?)
+        ORDER BY updated_at DESC
+        """,
+        (
+            clean_res,
+            clean_res,
+            like_res,
+            clean_res,
+            concept_type or None,
+            concept_type or None,
+            trust_tier or None,
+            trust_tier or None,
+        ),
+    )
     rows = cur.fetchall()
 
     results = []

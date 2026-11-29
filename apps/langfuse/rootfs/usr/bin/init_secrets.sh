@@ -39,7 +39,8 @@ EOF
   chmod 600 "${SECRETS_FILE}"
   echo "[init-secrets] Secrets generated and saved to ${SECRETS_FILE} (mode 600)."
 else
-  echo "[init-secrets] Existing secrets loaded from ${SECRETS_FILE}."
+  chmod 600 "${SECRETS_FILE}"
+  echo "[init-secrets] Existing secrets loaded from ${SECRETS_FILE} (mode 600 verified)."
 fi
 
 # Always ensure ClickHouse user configuration matches current secret

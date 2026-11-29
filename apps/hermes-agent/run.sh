@@ -137,6 +137,8 @@ GATEWAY_CHILD=$(find_addon_helper /usr/local/lib/hermes-gateway-child.sh gateway
 GATEWAY_SUPERVISOR=$(find_addon_helper /usr/local/lib/hermes-gateway-supervisor.py gateway-supervisor.py) || exit 1
 GATEWAY_LOGGER=$(find_addon_helper /usr/local/lib/hermes-gateway-logger.py gateway-logger.py) || exit 1
 
+# Consumed by tls-certs.sh (configure_tls_certs) when direct HTTPS ports are enabled.
+# shellcheck disable=SC2034
 USE_HA_SSL_CERT=$(opt_bool use_ha_ssl_cert)
 HA_SSL_CERTFILE=$(opt ha_ssl_certfile); HA_SSL_CERTFILE="${HA_SSL_CERTFILE:-fullchain.pem}"
 HA_SSL_KEYFILE=$(opt ha_ssl_keyfile); HA_SSL_KEYFILE="${HA_SSL_KEYFILE:-privkey.pem}"
@@ -446,7 +448,7 @@ install_hermes_core() {
         log "[run] Cloning Hermes Agent..."
         local clone_url="$GIT_URL"
         if [ -n "$GIT_TOKEN" ]; then
-            clone_url=$(echo "$GIT_URL" | sed "s|https://|https://${GIT_TOKEN}@|")
+            clone_url="${GIT_URL/https:\/\//https:\/\/${GIT_TOKEN}@}"
         fi
         local clone_args=()
         if [ -n "$GIT_REF" ]; then
@@ -741,6 +743,8 @@ ENVSH
 # Holds HASS_TOKEN / GITHUB_TOKEN in plain text.
 chmod 600 /config/.hermes_profile
 # ── Section 8: TLS certificates (shared) ─────────────────────────────
+# Consumed by tls-certs.sh (configure_tls_certs).
+# shellcheck disable=SC2034
 HA_SSL_DIR="/ssl"
 TLS_CERTS_LIB=""
 for _candidate in \
@@ -905,6 +909,8 @@ DASHBOARD_RESTART_AFTER=()
 TTYD_HERMES_PIDS=()
 TTYD_TERMINAL_PIDS=()
 DASHBOARD_PIDS=()
+# Consumed by desktop-backend.sh (desktop_backend_start/stop/supervise).
+# shellcheck disable=SC2034
 DESKTOP_BACKEND_PID=""
 
 kill_port() {
@@ -947,23 +953,24 @@ start_gateway_for_profile() {
     GATEWAY_LOG_PIPES[$i]="$log_pipe"
     GATEWAY_READY_FILES[$i]="$ready_file"
     (
-        cd "$home"
-        export HERMES_HOME="$home"
-        export PATH="$VENV_DIR/bin:$BASE_PATH"
-        export HERMES_S6_SUPERVISED_CHILD="1"
-        export HERMES_ADDON_PROFILE_HOME="$home"
-        export HERMES_ADDON_MULTIPLEX_PROFILES="false"
-        export HERMES_ADDON_GATEWAY_NO_SUPERVISE="1"
-        export HERMES_ADDON_SUPERVISED_CHILD="1"
-        export HERMES_ADDON_API_HOST="127.0.0.1"
-        export HERMES_ADDON_API_PORT="$port"
-        export HERMES_ADDON_API_ENABLED="$ENABLE_API"
+        cd "$home" || exit 1
+        api_key=""
         if [ "$ENABLE_API" = "true" ]; then
-            export HERMES_ADDON_API_KEY="$ACCESS_PASSWORD"
-        else
-            export HERMES_ADDON_API_KEY=""
+            api_key="$ACCESS_PASSWORD"
         fi
-        exec "$GATEWAY_CHILD" \
+        exec env \
+            HERMES_HOME="$home" \
+            PATH="$VENV_DIR/bin:$BASE_PATH" \
+            HERMES_S6_SUPERVISED_CHILD="1" \
+            HERMES_ADDON_PROFILE_HOME="$home" \
+            HERMES_ADDON_MULTIPLEX_PROFILES="false" \
+            HERMES_ADDON_GATEWAY_NO_SUPERVISE="1" \
+            HERMES_ADDON_SUPERVISED_CHILD="1" \
+            HERMES_ADDON_API_HOST="127.0.0.1" \
+            HERMES_ADDON_API_PORT="$port" \
+            HERMES_ADDON_API_ENABLED="$ENABLE_API" \
+            HERMES_ADDON_API_KEY="$api_key" \
+            "$GATEWAY_CHILD" \
             "$VENV_DIR/bin/python" \
             "$GATEWAY_SUPERVISOR" \
             "$GATEWAY_LAUNCHER" \
@@ -1076,9 +1083,9 @@ start_dashboard_for_profile() {
     log "[run] [$name] Starting dashboard (port: $port)..."
     kill_port "$port"
     (
-        cd "$home"
-        export HERMES_HOME="$home"
-        exec "$VENV_DIR/bin/python" -c "${DASHBOARD_BOOT}
+        cd "$home" || exit 1
+        exec env HERMES_HOME="$home" \
+            "$VENV_DIR/bin/python" -c "${DASHBOARD_BOOT}
 start_server(host='127.0.0.1', port=${port}, open_browser=False)"
     ) &
     DASHBOARD_PIDS[$i]=$!
@@ -1200,6 +1207,7 @@ cleanup_gateway_logger() {
 
 SHUTDOWN_PENDING=false
 
+# shellcheck disable=SC2317  # invoked indirectly via trap in start_gateway_signal_safe
 request_shutdown() {
     SHUTDOWN_PENDING=true
 }

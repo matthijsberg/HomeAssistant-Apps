@@ -4,7 +4,7 @@ set -a
 source /run/langfuse.env
 set +a
 
-cd /opt/langfuse-web
+cd /opt/langfuse-web || exit 1
 echo "[langfuse-web] Running migrations and starting Langfuse Web server..."
 if [ -f "./web/entrypoint.sh" ]; then
   exec ./web/entrypoint.sh node ./web/server.js

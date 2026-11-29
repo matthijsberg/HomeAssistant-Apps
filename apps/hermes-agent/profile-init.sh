@@ -98,7 +98,7 @@ resolve_profiles() {
   fi
 
   if declare -f sync_ha_users >/dev/null; then
-    sync_ha_users
+    sync_ha_users "$profiles_from_list"
   fi
 
   PROFILE_NAMES=()

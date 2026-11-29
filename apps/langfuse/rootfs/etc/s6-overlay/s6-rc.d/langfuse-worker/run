@@ -7,7 +7,7 @@ set +a
 # Worker HTTP metrics server runs on 3101 so Web owns 3100
 export PORT=3101
 
-cd /opt/langfuse-worker
+cd /opt/langfuse-worker || exit 1
 echo "[langfuse-worker] Starting Langfuse Async Worker on port 3101..."
 if [ -f "./worker/entrypoint.sh" ]; then
   exec ./worker/entrypoint.sh node worker/dist/index.js

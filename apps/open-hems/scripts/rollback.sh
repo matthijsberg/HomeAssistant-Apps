@@ -39,7 +39,7 @@ echo "=== 🔄 Rolling back Open HEMS to snapshot: ${TARGET_BACKUP} ==="
 
 # 1. Restore files to local add-on directory
 echo "Step 1: Restoring files from archive..."
-rm -rf "${ADDON_DIR}"/*
+rm -rf "${ADDON_DIR:?}"/*
 cp -r "${TARGET_BACKUP}"/* "${ADDON_DIR}/"
 
 # 2. Sync restored files to /share and host /addons/

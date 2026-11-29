@@ -175,3 +175,68 @@ def test_version_comes_from_env_then_manifest(tmp_path):
     (tmp_path / "config.yaml").unlink()
     missing = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert missing.returncode == 0 and missing.stdout.strip() == "unknown"
+
+
+# ── HA user auto-sync ───────────────────────────────────────────────────
+def test_ha_user_sync_standalone_idempotent_and_fail_closed(tmp_path):
+    """sync_ha_users must work under set -u, send the real token, be idempotent, and fail closed on empty API."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    auth_log = tmp_path / "auth_headers.log"
+    fake_curl = fake_bin / "curl"
+    fake_curl.write_text(
+        f"#!/bin/bash\n"
+        f"printf '%s\\n' \"$*\" >> {auth_log}\n"
+        f"if [ \"${{MOCK_HA_EMPTY:-false}}\" = \"true\" ]; then\n"
+        f"  printf '[]'\n"
+        f"else\n"
+        f"  printf '[{{\"entity_id\":\"person.alice\",\"attributes\":{{\"user_id\":\"u1\",\"friendly_name\":\"Alice\"}}}}]'\n"
+        f"fi\n"
+    )
+    fake_curl.chmod(0o755)
+    opts = tmp_path / "options.json"
+    opts.write_text('{"auto_sync_ha_users": true, "profiles": []}')
+    home = tmp_path / "home"
+    home.mkdir()
+
+    # 1. Fail-closed when HA returns no users (empty list leaves PROFILE_DIRS untouched)
+    env_empty = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(home),
+        "OPTIONS_FILE": str(opts),
+        "HASS_URL": "http://supervisor/core",
+        "HASS_TOKEN": "test-secret-token",
+        "MOCK_HA_EMPTY": "true",
+    }
+    res_empty = subprocess.run(
+        [
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            f'source "{ADDON}/profile-init.sh"; source "{ADDON}/ha-user-sync.sh"; PROFILE_DIRS=(".hermes"); sync_ha_users; printf "\\nRESULT=%s\\n" "${{PROFILE_DIRS[*]}}"',
+        ],
+        env=env_empty,
+        capture_output=True,
+        text=True,
+    )
+    assert res_empty.returncode == 0, res_empty.stderr
+    assert res_empty.stdout.strip().splitlines()[-1] == "RESULT=.hermes"
+    assert "Authorization: Bearer test-secret-token" in auth_log.read_text()
+
+    # 2. Explicit profiles_from_list=false promotes first discovered user; repeated calls are idempotent
+    env_ok = {**env_empty, "MOCK_HA_EMPTY": "false"}
+    res_ok = subprocess.run(
+        [
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            f'source "{ADDON}/profile-init.sh"; source "{ADDON}/ha-user-sync.sh"; PROFILE_DIRS=(".hermes"); sync_ha_users false; sync_ha_users false; printf "\\nRESULT=%s|%s\\n" "${{#PROFILE_DIRS[@]}}" "${{PROFILE_DIRS[*]}}"',
+        ],
+        env=env_ok,
+        capture_output=True,
+        text=True,
+    )
+    assert res_ok.returncode == 0, res_ok.stderr
+    assert res_ok.stdout.strip().splitlines()[-1] == "RESULT=1|.hermes/profiles/alice"

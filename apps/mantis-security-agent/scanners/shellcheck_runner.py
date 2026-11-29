@@ -34,7 +34,7 @@ def run_shellcheck(target_dir: Path, timeout: int = 45) -> List[Dict[str, Any]]:
     batch_size = 50
     for i in range(0, len(scripts), batch_size):
         batch = scripts[i:i + batch_size]
-        cmd = [shellcheck_bin, "-f", "json"] + batch
+        cmd = [shellcheck_bin, "-x", "-P", "SCRIPTDIR", "-f", "json"] + batch
         try:
             res = subprocess.run(
                 cmd,

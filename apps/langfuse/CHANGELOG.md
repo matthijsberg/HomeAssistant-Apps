@@ -5,6 +5,13 @@ All notable changes to the `Langfuse` Home Assistant Add-on will be documented i
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.83.0-1] - 2026-11-29
+
+## 🛡️ Security & Hardening
+
+- Added fail-fast `cd ... || exit 1` guards to `langfuse-web` and `langfuse-worker` s6-overlay service `run` scripts.
+- Enforced `chmod 600 /data/secrets.env` unconditionally on every boot in `init_secrets.sh` and added explicit ShellCheck source directive in `redis/run`.
+
 ## [4.83.0] - 2026-11-22
 
 ## What’s changed

@@ -2,6 +2,15 @@
 
 All notable changes to the Mantis Security Agent are documented in this file.
 
+## [1.1.6] - 2026-11-29
+
+### Security
+- Replaced dynamic SQL query strings in `harness/okf.py` (`query_okf_concepts`) and `harness/jobs.py` (`update_job_status`) with static parameterized SQL queries, resolving Semgrep CWE-89 finding and adding SQL injection regression tests.
+
+### Changed
+- Enabled `shellcheck -x -P SCRIPTDIR` in `scanners/shellcheck_runner.py` so sourced shell libraries are followed accurately, eliminating false-positive SC1091/SC2034 noise in audit campaigns.
+- Consolidated Dependabot PR #24 Python dependency updates (verified via `uv pip compile` on Python 3.11): `pydantic==2.14.4`, `pyyaml==6.0.4` (fixes merge-key DoS `#937`), and `semgrep==1.187.0`.
+
 ## [1.1.5] - 2026-11-22
 
 ### Security

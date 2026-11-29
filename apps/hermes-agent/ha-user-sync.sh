@@ -15,6 +15,7 @@ if ! declare -f log >/dev/null 2>&1; then
 fi
 
 sync_ha_users() {
+  local _profiles_from_list="${1:-${profiles_from_list:-true}}"
   local options_file="${OPTIONS_FILE:-/data/options.json}"
   local auto_sync
   auto_sync="$(jq -r 'if has("auto_sync_ha_users") then .auto_sync_ha_users else true end' "$options_file" 2>/dev/null || echo "true")"
@@ -126,7 +127,7 @@ SOUL_EOF
     fi
 
     # If profiles list was empty (defaulting to .hermes), replace .hermes with the first auto-discovered user
-    if [ "$profiles_from_list" = "false" ] && [ "${PROFILE_DIRS[0]:-}" = ".hermes" ]; then
+    if [ "$_profiles_from_list" = "false" ] && [ "${PROFILE_DIRS[0]:-}" = ".hermes" ]; then
       PROFILE_DIRS[0]="$effective_dir"
       log "[ha-user-sync] Promoted HA primary user '$username' ($name) to Primary Profile"
     else

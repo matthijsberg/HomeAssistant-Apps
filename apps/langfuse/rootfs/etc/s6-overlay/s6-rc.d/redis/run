@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091
 source /data/secrets.env
 exec redis-server --bind 127.0.0.1 --port 6379 --requirepass "${REDIS_PASSWORD}" --dir /data/redis --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru

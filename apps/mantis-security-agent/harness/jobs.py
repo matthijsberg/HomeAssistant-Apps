@@ -116,40 +116,47 @@ def update_job_status(
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     conn = sqlite3.connect(str(db_path), timeout=10.0)
     with conn:
-        fields = ["status = ?", "updated_at = ?"]
-        params = [status, now]
-
-        if approved:
-            fields.append("approved_at = ?")
-            params.append(now)
-        if progress is not None:
-            fields.append("progress_percent = ?")
-            params.append(progress)
-        if stage is not None:
-            fields.append("current_stage = ?")
-            params.append(stage)
-        if findings is not None:
-            fields.append("findings = ?")
-            params.append(json.dumps(findings))
-        if summary is not None:
-            fields.append("summary = ?")
-            params.append(json.dumps(summary))
-        if usage is not None:
-            fields.append("usage = ?")
-            params.append(json.dumps(usage))
-        if markdown_report is not None:
-            fields.append("markdown_report = ?")
-            params.append(markdown_report)
-        if error_message is not None:
-            fields.append("error_message = ?")
-            params.append(error_message)
-        if status in ("completed", "failed", "cancelled", "interrupted"):
-            fields.append("completed_at = ?")
-            params.append(now)
-
-        params.append(job_id)
-        query = f"UPDATE jobs SET {', '.join(fields)} WHERE job_id = ?"
-        conn.execute(query, params)
+        is_terminal = status in ("completed", "failed", "cancelled", "interrupted")
+        conn.execute(
+            """
+            UPDATE jobs
+            SET status = ?,
+                updated_at = ?,
+                approved_at = CASE WHEN ? THEN ? ELSE approved_at END,
+                progress_percent = CASE WHEN ? THEN ? ELSE progress_percent END,
+                current_stage = CASE WHEN ? THEN ? ELSE current_stage END,
+                findings = CASE WHEN ? THEN ? ELSE findings END,
+                summary = CASE WHEN ? THEN ? ELSE summary END,
+                usage = CASE WHEN ? THEN ? ELSE usage END,
+                markdown_report = CASE WHEN ? THEN ? ELSE markdown_report END,
+                error_message = CASE WHEN ? THEN ? ELSE error_message END,
+                completed_at = CASE WHEN ? THEN ? ELSE completed_at END
+            WHERE job_id = ?
+            """,
+            (
+                status,
+                now,
+                1 if approved else 0,
+                now if approved else None,
+                1 if progress is not None else 0,
+                progress,
+                1 if stage is not None else 0,
+                stage,
+                1 if findings is not None else 0,
+                json.dumps(findings) if findings is not None else None,
+                1 if summary is not None else 0,
+                json.dumps(summary) if summary is not None else None,
+                1 if usage is not None else 0,
+                json.dumps(usage) if usage is not None else None,
+                1 if markdown_report is not None else 0,
+                markdown_report,
+                1 if error_message is not None else 0,
+                error_message,
+                1 if is_terminal else 0,
+                now if is_terminal else None,
+                job_id,
+            ),
+        )
 
 
 def list_jobs(status: Optional[str] = None, limit: int = 20, db_path: Path = DB_PATH) -> List[Dict[str, Any]]:

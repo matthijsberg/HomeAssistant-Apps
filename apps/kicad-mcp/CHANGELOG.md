@@ -2,6 +2,10 @@
 
 All notable changes to **KiCad Headless MCP** follow Semantic Versioning.
 
+## [0.2.1] - 2026-11-29
+### Security
+- Upgraded `PyYAML` from `6.0.3` to `6.0.4` (Dependabot PR #24, fixing exponential merge-key expansion DoS `yaml/pyyaml#937` and bundling `libyaml 0.2.6`).
+
 ## [0.2.0] - 2026-11-23
 ### Added
 - **Design-as-Code (`atopile` 0.15.9):** Installed in an isolated `/opt/atopile-venv` on `amd64` (gracefully unavailable on `aarch64`) with MCP tools `ato_init_project`, `ato_add_package`, `ato_check` (100% offline electrical/graph/assertion verification), and `ato_build`.
