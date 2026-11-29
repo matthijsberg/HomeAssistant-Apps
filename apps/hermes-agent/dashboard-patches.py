@@ -200,7 +200,7 @@ def patch_prefix_length_limit(prefix_py: Path, text: str) -> bool:
     """
     if not prefix_py.is_file():
         return False
-    if PREFIX_LIMIT_MARKER in text:
+    if PREFIX_LIMIT_MARKER in text or re.search(r"_MAX_PREFIX_LENGTH\s*=\s*(?:25[6-9]|[3-9]\d\d|\d{4,})", text):
         return False
     patched, count = re.subn(
         r"if len\(p\) > 64:",

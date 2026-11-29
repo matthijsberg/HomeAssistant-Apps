@@ -638,13 +638,14 @@ if path:
         if [ -f "$SRC_DIR/pnpm-workspace.yaml" ]; then
             if (
                 cd "$SRC_DIR" && PATH="$build_path" "$VENV_DIR/bin/python" -B -c '
+import os
 from pathlib import Path
-from hermes_cli.pm.runtime import prepare_launch_dependencies
-from hermes_cli.source_build import build_source_web
+from hermes_cli.source_build import prepare_launch_dependencies, build_source_web
 
 root = Path.cwd()
-prepare_launch_dependencies(root)
-build_source_web(root)
+env = os.environ.copy()
+prepare_launch_dependencies(root, env=env)
+build_source_web(root, env=env)
 ' 2>&1 | tail -10
             ); then
                 return 0
@@ -669,13 +670,14 @@ build_source_web(root)
         build_path="$(resolve_dashboard_build_path)"
         (
             cd "$SRC_DIR" && PATH="$build_path" "$VENV_DIR/bin/python" -B -c '
+import os
 from pathlib import Path
-from hermes_cli.pm.runtime import prepare_launch_dependencies
-from hermes_cli.webapp import prepare_webapp_renderer
+from hermes_cli.source_build import prepare_launch_dependencies, build_source_webapp
 
 root = Path.cwd()
-prepare_launch_dependencies(root)
-prepare_webapp_renderer(root, explicit=True)
+env = os.environ.copy()
+prepare_launch_dependencies(root, env=env)
+build_source_webapp(root, env=env, explicit=True)
 ' 2>&1 | tail -10
         )
     }

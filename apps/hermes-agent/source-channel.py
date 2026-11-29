@@ -30,6 +30,7 @@ TAG = re.compile(r"v(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DASHBOARD_PATCH_PATHS = (
     "web/vite.config.ts",
+    "web/src/lib/api.ts",
     "hermes_cli/dashboard_auth/prefix.py",
 )
 

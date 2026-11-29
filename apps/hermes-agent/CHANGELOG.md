@@ -4,6 +4,20 @@ All notable changes to the Hermes Agent Home Assistant add-on are documented her
 
 The format follows the spirit of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions match the add-on `version` in `config.yaml`.
 
+## [2.9.1] - 2026-11-29
+
+## What’s changed
+
+## 🐛 Bug fixes
+
+- 🐛 Updated `build_dashboard_frontend()` and `build_webapp_frontend()` in `run.sh` to import `prepare_launch_dependencies`, `build_source_web`, and `build_source_webapp` directly from `hermes_cli.source_build` with `env=os.environ.copy()` (matching Hermes `v0.23.5`)
+- 🐛 Added `web/src/lib/api.ts` to `DASHBOARD_PATCH_PATHS` in `source-channel.py` so `auto_update` cleanly restores all add-on dashboard patches before updating
+- 🐛 Updated `dashboard-patches.py` to recognize Hermes `v0.23.5`'s upstream `_MAX_PREFIX_LENGTH = 256` without logging a false-positive warning
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_b173fcfe37`, Verdict: CLEAN]
+
 ## [2.9.0] - 2026-11-29
 
 ## What’s changed
