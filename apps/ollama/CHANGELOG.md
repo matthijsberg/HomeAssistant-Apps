@@ -5,6 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.21] - 2026-12-04
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Update Ollama upstream inference engine to `v0.40.21` (adds `Qwen4-35B-A3B`, `Medgemma 2`, `llama.cpp` b12973, and OpenAI-compatible endpoint fixes)
+- ⬆️ Update Bashio to `v0.20.0` with build-time SHA-256 verification
+- ⬆️ Upgrade Ubuntu 24.04.5 LTS OS packages (`apt-get upgrade -y`) and Mesa 26.3 Vulkan drivers (`ppa:ernstp/mesarc`)
+- ⬆️ Vendor SHA-256-verified `marked@18.4.0` and `dompurify@3.5.1` locally into `/opt/ollama-webui/static/` (air-gapped UI, zero runtime CDN dependency)
+- ⬆️ Upgrade Python lockfile (`uv.lock`): `pyyaml` 6.0.4, `certifi` 2026.11.20, `idna` 3.21, `charset-normalizer` 3.5.3, `packaging` 26.4, `ruff` 0.17.6
+
+## 🚀 Performance & GPU fixes
+
+- ⚡ Fix silent Mesa 26.3 Vulkan failure: dynamically resolve `intel_icd.json` / `radeon_icd.json` (and legacy `.x86_64.json`) via `find_vulkan_icd`, restoring full Intel Arc iGPU acceleration instead of 2-thread CPU fallback
+- ⚡ Add configurable `kv_cache_type` (`q8_0` default, `q4_0` for 75% KV-cache VRAM savings on 35B / 65k-context workloads, `f16`) and apply Flash Attention / KV cache settings in both GPU and CPU modes
+- ⚡ Add `qwen4` to the add-on `model` schema list and persist `/root/.ollama` to `/data/ollama_state` so the Ed25519 key is not regenerated on every boot
+
+## 🛡️ Security
+
+- 🛡️ **Critical:** Fix arbitrary container file read in `web_server.py` by relocating Web UI files to `/opt/ollama-webui/` and replacing `SimpleHTTPRequestHandler` with `BaseHTTPRequestHandler` + strict static allowlist
+- 🛡️ Drop unnecessary `full_access: true`, `privileged` capabilities (`SYS_ADMIN`, `SYS_RAWIO`, `SYS_PTRACE`), and unused `config:rw` mount (raises Home Assistant Security Rating from 1 to 6 while preserving full `/dev/dri` Vulkan compute)
+- 🛡️ Remove wildcard `OLLAMA_ORIGINS="*"` and `Access-Control-Allow-Origin: *`; enforce CSRF `Origin` + `application/json` checks supporting Home Assistant Ingress (`X-Ingress-Path` / `X-Forwarded-Host`)
+- 🛡️ Harden `web_server.py` against header injection (strict ASCII `message_id` allowlist), path traversal (`validate_api_path`), slow-loris / memory DoS (`BoundedThreadingTCPServer`, 30s total upload deadline via `read1()`, RFC 9112 strict chunked framing, 16-worker / 128 MiB global session caps), and DOM XSS in `index.html`
+
+## 🐛 Bug fixes
+
+- 🐛 Honor `enable_vulkan: false` config option cleanly (previously ignored)
+- 🐛 Make per-model `ollama pull` and preload non-fatal so one incompatible or failing model tag cannot crash the entire add-on
+- 🐛 Fix `ollama serve` PID masking by using process substitution (`> >(...)`) instead of a pipe, and supervise both Ollama and Web UI with `wait -n` + interruptible `INIT_PID` shutdown handling
+- 🐛 Construct `curl` JSON payloads safely via `jq -n --arg` and bind watchdog to the first confirmed installed model
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: rev_ff5bb2c061, Verdict: CLEAN]
+- 🤝 Verified via 3-provider Council review (Gemini 4 Neon 10/10, Claude Opus 5.5 9/10, OpenAI GPT-6.2 Sol 8/10 + final chunk-token fix) with 18/18 unit & security regression tests passing
+- 🏷️ Synchronized `build.yaml`, `Dockerfile`, `config.yaml`, `translations/en.yaml`, `pyproject.toml`, `uv.lock`, `DOCS.md`, OKF knowledge bundle, and Web UI badge to `v0.40.21`
+
 ## [0.40.19] - 2026-11-29
 
 ## What’s changed

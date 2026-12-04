@@ -73,6 +73,12 @@ Disable Flash Attention.
 - Try setting to `true` if you see garbage output with specific models (e.g. `glm4`).
 - **Trade-off:** Disabling FA increases VRAM usage per token at longer context lengths.
 
+### Option: `kv_cache_type`
+KV cache quantization type when Flash Attention is enabled (`OLLAMA_KV_CACHE_TYPE`).
+- Default: `q8_0` (50% KV-cache VRAM savings with negligible quality impact)
+- `q4_0`: 75% KV-cache VRAM savings — ideal for long contexts (`32768`–`65536`) or dual-loaded 35B models like `qwen4` + `ornith-1.5:35b` on unified iGPU RAM.
+- `f16`: Full precision KV cache (highest memory usage).
+
 ### Option: `enable_vulkan`
 Enable Vulkan GPU support.
 - Default: `true`

@@ -7,8 +7,8 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>Ollama (Vulkan) Chat</title>
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js"></script>
+    <script src="static/marked.umd.js"></script>
+    <script src="static/purify.min.js"></script>
     <style>
         * { box-sizing: border-box; }
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 860px; margin: 0 auto; padding: 12px; background: #f4f6f8; color: #1e293b; }
@@ -62,7 +62,7 @@
 <body>
     <h1>
         <span>Ollama (Vulkan) Chat</span>
-        <span class="version-tag">v0.40.19 • Ollama 0.40.19</span>
+        <span class="version-tag">v0.40.21 • Ollama 0.40.21</span>
     </h1>
 
     <div class="card">
@@ -82,7 +82,7 @@
 
     <div class="card">
         <div class="flex-row" style="gap: 8px;">
-            <input type="text" id="download-input" placeholder="Model downloaden (bijv. qwen3.5:9b of llama3.2:3b)" style="flex-grow: 1; min-height: 44px;">
+            <input type="text" id="download-input" placeholder="Model downloaden (bijv. qwen4 of qwen3.5:9b)" style="flex-grow: 1; min-height: 44px;">
             <button id="download-btn" class="btn-info" onclick="downloadModel()">📥 Download</button>
         </div>
         <div id="download-status"></div>
@@ -214,7 +214,14 @@
                     const data = await response.json();
                     if (data.models && data.models.length > 0) {
                         const running = data.models.map(m => m.name).join(', ');
-                        runningModelSpan.innerHTML = `<strong>In VRAM (Actief):</strong> <span style="color: #16a34a;">${running}</span>`;
+                        runningModelSpan.textContent = '';
+                        const label = document.createElement('strong');
+                        label.textContent = 'In VRAM (Actief): ';
+                        const val = document.createElement('span');
+                        val.style.color = '#16a34a';
+                        val.textContent = running;
+                        runningModelSpan.appendChild(label);
+                        runningModelSpan.appendChild(val);
                     } else {
                         const current = modelSelect.value || "Geen";
                         runningModelSpan.textContent = `In VRAM: Ruststand (laadt '${current}' bij eerste vraag)`;
@@ -437,7 +444,7 @@
                             const tps = evalSec > 0 ? (evalCount / evalSec).toFixed(1) : "N/A";
 
                             ui.metricsDiv.style.display = 'block';
-                            ui.metricsDiv.innerHTML = `⏱️ ${totalSec}s &nbsp;|&nbsp; 🔤 ${evalCount} tokens (${tps} t/s) &nbsp;|&nbsp; 🧠 ${state.model}`;
+                            ui.metricsDiv.textContent = `⏱️ ${totalSec}s  |  🔤 ${evalCount} tokens (${tps} t/s)  |  🧠 ${state.model}`;
                         }
                     } catch (e) {
                         if (e.message && e.message.startsWith("Ollama HTTP")) {

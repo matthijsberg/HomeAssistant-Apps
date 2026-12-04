@@ -32,13 +32,16 @@ Ollama does not provide native Level-Zero/SYCL compute binaries in its official 
 
 ### 1. Driver Stack & PPA
 - **Base Distribution:** Ubuntu 24.04 LTS (Noble Numbat).
-- **Mesa Driver:** Pinned to `ppa:ernstp/mesarc` (Mesa 26.0 / 26.1 series). Mesa 26 is strictly required for Arrow Lake / Lunar Lake Xe-LPG / Xe2 architectures to eliminate first-run pipeline stutter and provide `VK_KHR_pipeline_binary`.
+- **Mesa Driver:** Pinned to `ppa:ernstp/mesarc` (Mesa 26.x series, e.g. 26.3+). Mesa 26 is strictly required for Arrow Lake / Lunar Lake Xe-LPG / Xe2 architectures to eliminate first-run pipeline stutter and provide `VK_KHR_pipeline_binary`.
 - **Packages:** `mesa-vulkan-drivers`, `libvulkan1`, and `vulkan-tools` must be present.
 
-### 2. Elimination of Software Rasterizer (`llvmpipe`)
+### 2. Elimination of Software Rasterizer (`llvmpipe`) & Mesa 26.3 ICD Naming
 By default, Mesa exposes both the hardware GPU (`GPU0: Intel(R) Graphics (ARL)`) and the CPU fallback (`GPU1: llvmpipe (LLVM)`).
-- **Invariant:** When hardware acceleration is enabled, `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` must be clamped strictly to `/usr/share/vulkan/icd.d/intel_icd.x86_64.json` (or `radeon_icd.x86_64.json` for AMD).
-- In addition, `GGML_VK_VISIBLE_DEVICES="0"` restricts GGML device enumeration strictly to the first physical device, completely preventing split-device or CPU-fallback scheduling traps.
+- **Mesa 26.3 Breaking Change:** Mesa 26.3 (`ppa:ernstp/mesarc`) renamed vendor ICD files from `intel_icd.x86_64.json` / `radeon_icd.x86_64.json` to `intel_icd.json` / `radeon_icd.json`. Hardcoding the `.x86_64` path silently breaks Vulkan loader initialization and forces Ollama to fall back to CPU-only inference.
+- **Invariant:** `run.sh` dynamically resolves the existing vendor ICD via `find_vulkan_icd` (`intel_icd.json` -> `intel_icd.x86_64.json` -> glob fallback) and exports `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` only after verifying `[ -f "$ICD_FILE" ]`. When the single vendor ICD is pinned, `llvmpipe` is excluded cleanly without requiring `GGML_VK_VISIBLE_DEVICES="0"`.
+
+### 2b. Least-Privilege Container Security (Security Rating 6/7)
+- **Invariant:** Intel Arc and AMD Radeon Vulkan compute require ONLY `video: true` and `devices: ["/dev/dri:/dev/dri"]` in `config.yaml`. Do NOT enable `full_access: true` or `privileged: [SYS_ADMIN, SYS_RAWIO, SYS_PTRACE]`, and do not map unused host directories (`config:rw`).
 
 ### 3. Unified Host Memory Optimization (`GGML_VK_PREFER_HOST_MEMORY=1`)
 On integrated GPUs (iGPUs), VRAM is dynamically shared system memory.

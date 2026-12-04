@@ -1,7 +1,7 @@
 configuration:
   model:
     name: Model
-    description: "Primary LLM model to pull and preload (e.g. qwen2.5:1.5b, llama3.2:3b). Select 'Other' to use custom_model_name."
+    description: "Primary LLM model to pull and preload (e.g. qwen4, qwen3.5:2b, llama3.2:3b). Select 'Other' to use custom_model_name."
   custom_model_name:
     name: Custom Model Name
     description: "Custom model identifier or comma-separated list of models to preload when 'Other' is selected."
@@ -18,8 +18,8 @@ configuration:
     name: Context Length
     description: "Context window size in tokens (0 = model default, recommend 4096 or 8192 with Flash Attention)."
   gpu_overhead:
-    name: GPU Overhead (MB)
-    description: "Reserve VRAM margin in megabytes to prevent GPU out-of-memory errors."
+    name: GPU Overhead (Bytes)
+    description: "Reserve VRAM margin in bytes (passed to OLLAMA_GPU_OVERHEAD) to prevent GPU out-of-memory errors."
   log_level:
     name: Log Level
     description: "Logging verbosity for Ollama (info, warning, debug, trace)."
@@ -31,7 +31,10 @@ configuration:
     description: "Disable Bfloat16 precision compute for models that have BF16 compatibility issues."
   disable_flash_attention:
     name: Disable Flash Attention
-    description: "Disable Flash Attention. When false (default), Flash Attention and Q8_0 KV cache are enabled for lower memory."
+    description: "Disable Flash Attention. When false (default), Flash Attention and quantized KV cache are enabled for lower memory."
+  kv_cache_type:
+    name: KV Cache Quantization
+    description: "KV cache precision when Flash Attention is enabled (q8_0 = 50% VRAM savings, q4_0 = 75% VRAM savings for long context/35B models, f16 = full precision)."
   enable_vulkan:
     name: Enable Vulkan Acceleration
-    description: "Enable experimental Vulkan hardware acceleration for Intel Arc and AMD GPUs."
+    description: "Enable Vulkan hardware acceleration for Intel Arc and AMD GPUs. Set false to force CPU mode."
