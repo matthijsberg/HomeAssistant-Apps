@@ -28,12 +28,99 @@ vulnerabilities:
     expired_at: 2026-12-31
     statement: "Upstream ollama/ollama:0.40.17 Go binary; awaits upstream Ollama release. Ollama does not parse untrusted HTML."
 
-  # Transitive mcp==1.29.0 pinned by semgrep==1.186.0 (Mantis uses native FastAPI JSON-RPC, not Python mcp OAuth client)
+  # Transitive mcp==1.29.0 pinned by semgrep==1.188.0 (Mantis uses native FastAPI JSON-RPC, not Python mcp OAuth client)
   - id: CVE-2026-115563
     paths:
       - "opt/venv/lib/python3.11/site-packages/mcp-1.29.0.dist-info/METADATA"
     expired_at: 2026-12-31
-    statement: "Transitive dependency pinned by semgrep==1.186.0; Mantis does not invoke mcp OAuth client code."
+    statement: "Transitive dependency pinned by semgrep==1.188.0; Mantis does not invoke mcp OAuth client code."
+  - id: CVE-2026-59951
+    paths:
+      - "opt/venv/lib/python3.11/site-packages/mcp-1.29.0.dist-info/METADATA"
+    expired_at: 2026-12-31
+    statement: "Transitive dependency pinned by semgrep==1.188.0; Mantis does not invoke Python mcp SDK."
+
+  # Upstream Node.js v26.14.0 / npm 11.21.3 (and latest npm 12.2.3) still bundle tar@7.5.22 pending upstream tar@8 migration
+  - id: CVE-2026-140229
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140230
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140231
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140234
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140235
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140236
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140238
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140239
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140240
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140241
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140242
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140244
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140245
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140246
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140247
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140248
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140249
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140250
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140251
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
+  - id: CVE-2026-140252
+    paths: ["usr/lib/node_modules/npm/node_modules/tar/package.json"]
+    expired_at: 2027-01-15
+    statement: "Bundled inside upstream Node.js v26.14.0 npm CLI (tar@7.5.22); awaiting upstream npm migration to tar@8."
 
   # Upstream SeaweedFS 4.54 (latest release) includes golang.org/x/net v0.61.0
   - id: CVE-2026-78661

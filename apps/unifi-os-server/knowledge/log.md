@@ -51,3 +51,9 @@
 - **2026-11-22T19:00:00Z** — OS Security Patch (v6.0.21-4)
   - Target: `apps/unifi-os-server/` (v6.0.21-4: Debian Trixie `sudo` security upgrade `CVE-2026-96512`)
   - Verification: Pre-flight tests + live HAOS rebuild verified.
+
+- **2026-12-06T12:43:00Z** — `rev_f569cd81b9`
+  - Target: `apps/unifi-os-server/` (v6.0.21-6: Temurin 25 JRE `25.0.5.1.0+2-0`, UniFi Network `11.1.61-38169-1`, UniFi Matter Controller `1.0.3` via SHA-256 verified `.deb` updates, and Debian Trixie OpenSSL `3.5.10-1~deb13u1` upgrade for `CVE-2026-124709` / `CVE-2026-107494`)
+  - Diff Snapshot: `diff:b5f2edaf6a99`
+  - Reviewer: Mantis Security Agent (`gemini-4-argon`)
+  - Verdict: **CLEAN** (0 CWE findings, 0 secrets; live HAOS build + `/api/system` HTTP 200 verified).

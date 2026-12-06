@@ -143,7 +143,7 @@
         </div>
 
         <div class="p-4 border-t border-[#1E293B] bg-[#0A0D14]/80 text-[10px] text-slate-500 flex justify-between">
-            <span>Versie: <strong class="text-slate-400">v0.111.0</strong></span>
+            <span>Versie: <strong class="text-slate-400">v0.112.0</strong></span>
             <span>Multi-Instance Laag 1</span>
         </div>
     </aside>
@@ -590,8 +590,8 @@
                             <div class="flex items-center gap-2.5">
                                 <span class="text-xl">♨️</span>
                                 <div>
-                                    <h3 class="text-sm font-bold text-white tracking-wide">Warmtepomp &amp; Boiler: 24-Uurs Operating Envelope</h3>
-                                    <p class="text-[11px] text-slate-400">Dynamische sturingskaders over de dag: spitsblokkades (hard uit 🔒), normale vrijgave en geplande stookruns.</p>
+                                    <h3 id="dhw-envelope-title" class="text-sm font-bold text-white tracking-wide">Warmtepomp &amp; Boiler: 24-Uurs Operating Envelope</h3>
+                                    <p class="text-[11px] text-slate-400">Dynamische sturingskaders over de dag: spitsblokkades (hard uit 🔒), spitsadvies (⚠️ doorlopen), normale vrijgave en geplande stookruns.</p>
                                 </div>
                             </div>
                             <div class="flex items-center gap-2.5 text-[11px] font-mono flex-wrap">
@@ -626,14 +626,14 @@
                                 <div class="text-[10px] text-slate-400 font-sans" id="dhw-dyn-lockout-sub">Real-time piekdetectie o.b.v. EPEX all-up tarieven.</div>
                             </div>
                             <div class="bg-black/50 p-3 rounded-xl border border-slate-800 space-y-1">
-                                <div class="text-[10px] text-slate-400 uppercase font-bold">⚡ Geplande Run &amp; Modus</div>
-                                <div class="text-xs font-bold text-amber-300" id="dhw-summary-mode">Zonnebuffer Boost (60°C)</div>
-                                <div class="text-[10px] text-slate-400 font-sans" id="dhw-summary-times">Venster: 13:30 – 15:00u (90 min)</div>
+                                <div class="text-[10px] text-slate-400 uppercase font-bold">⚡ Tapwater-Run (DHW) &amp; Modus</div>
+                                <div class="text-xs font-bold text-slate-300" id="dhw-summary-mode">Laden...</div>
+                                <div class="text-[10px] text-slate-400 font-sans" id="dhw-summary-times">--</div>
                             </div>
                             <div class="bg-black/50 p-3 rounded-xl border border-slate-800 space-y-1">
-                                <div class="text-[10px] text-slate-400 uppercase font-bold">🔋 Gebufferde Warmte &amp; Stroom</div>
-                                <div class="text-xs font-bold text-purple-300" id="dhw-summary-energy">~3.8 kWh stroom (8.1 kWh_th)</div>
-                                <div class="text-[10px] text-slate-400 font-sans" id="dhw-summary-shower">Mengcapaciteit ~715L douchewater (38°C).</div>
+                                <div class="text-[10px] text-slate-400 uppercase font-bold">🔋 Geplande Tapwaterlading</div>
+                                <div class="text-xs font-bold text-slate-300" id="dhw-summary-energy">--</div>
+                                <div class="text-[10px] text-slate-400 font-sans" id="dhw-summary-shower">--</div>
                             </div>
                         </div>
                     </div>
@@ -1471,7 +1471,7 @@
                                                 </div>
                                                 <div>
                                                     <span class="text-red-400 font-semibold">🚫 Spitsblokkades (Strikte Lockouts):</span>
-                                                    <p class="text-slate-400">Dynamische Spitsblokkades: Het systeem berekent per kwartier de EPEX prijspieken en vergrendelt uitsluitend de absolute top-kam (maximaal 2,5 uur) met automatische comfort-overrule bij koude (<19,5°C).</p>
+                                                    <p class="text-slate-400">Dynamische Spitsblokkades: Het systeem optimaliseert per spitsvenster (ochtend &amp; avond) het meest rendabele blok tegen het goedkope dal (dynamisch tot 5 uur met Eco-comfortgrens van de warmtepomp, met live comfortbewaking).</p>
                                                 </div>
                                                 <div>
                                                     <span class="text-sky-400 font-semibold">📊 P95 Veiligheidsmarge (Stress Scenario):</span>
@@ -2542,7 +2542,7 @@ def predict_space_heating_w(dt: datetime, t_outdoor_c: float) -> dict:
                     <div class="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
                         <div class="space-y-1.5">
                             <div class="flex items-center gap-2.5">
-                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-emerald-950 text-emerald-300 border border-emerald-800">Kennisbank v0.111.0</span>
+                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase bg-emerald-950 text-emerald-300 border border-emerald-800">Kennisbank v0.112.0</span>
                                 <span class="text-xs text-slate-400 font-mono">OpenAPI 3.1.0 Compliant</span>
                             </div>
                             <h2 class="text-xl font-bold text-white tracking-wide">Open HEMS Systeemdocumentatie &amp; API Gids</h2>
@@ -2672,7 +2672,7 @@ def predict_space_heating_w(dt: datetime, t_outdoor_c: float) -> dict:
                             <div><strong class="text-emerald-400">1. Single Source of Truth:</strong> Alle grafieken en actuatoren lezen hetzelfde plan uit de PlanStore. Nooit afzonderlijke berekeningen in views.</div>
                             <div><strong class="text-emerald-400">2. Core Entity Isolation:</strong> Geen Home Assistant entiteitsstrings of merknamen in de rekenkern. Alles configureerbaar via adapters en site config.</div>
                             <div><strong class="text-emerald-400">3. Strikte No-Mock Directive:</strong> Geen gefabriceerde data in productie. Reële metingen uit InfluxDB/HA of replay-snapshots in tests.</div>
-                            <div><strong class="text-emerald-400">4. Hardware Circuit Breakers:</strong> Spitsblokkade (max 150m) en dwell-times (min 120m) worden op relaisniveau hardwarematig afgedwongen.</div>
+                            <div><strong class="text-emerald-400">4. Hardware Circuit Breakers:</strong> Spitsblokkade (dynamisch tot max 300m + live Eco-comfortgrens) en dwell-times (min 120m) worden op relaisniveau hardwarematig afgedwongen.</div>
                             <div class="sm:col-span-2"><strong class="text-emerald-400">5. API &amp; MCP Lockstep Parity:</strong> Elke toevoeging of wijziging in de REST API wordt direct vastgelegd in <code class="text-slate-200">docs/openapi.json</code> en gelijktijdig ontsloten via de MCP Server (<code class="text-slate-200">mcp_server.py</code>). De geautomatiseerde test <code class="text-emerald-300">test_api_mcp_lockstep.py</code> bewaakt 100% pariteit.</div>
                         </div>
                     </div>
@@ -2702,11 +2702,11 @@ def predict_space_heating_w(dt: datetime, t_outdoor_c: float) -> dict:
                                 Schakelt de warmtepomp volledig uit tijdens extreme beursprijzen via Smart Grid contact 1 (SG1).
                             </p>
                             <ul class="list-disc list-inside text-[11px] text-slate-400 space-y-1">
-                                <li><strong>Marktvensters:</strong> Uitsluitend actief in Ochtendspits (06:00–10:00) en Avondspits (17:00–21:00).</li>
-                                <li><strong>Drempel:</strong> Kwartierprijs &ge; P75/P85 van de dag &eacute;n minimaal &euro;0,035/kWh boven daggemiddelde.</li>
-                                <li><strong>Harde Cap:</strong> Maximaal 150 minuten (2,5 uur) aaneengesloten per spitsblok.</li>
+                                <li><strong>Marktvensters:</strong> Ochtendspits (06:00–11:00) en Avondspits (15:00–22:00); dagbrede prijsplateaus worden bij het middagdal gesplitst in twee losse vensters.</li>
+                                <li><strong>Economische Vensterkeuze:</strong> Kiest per spitsvenster het aaneengesloten blok met de hoogste netto eurobesparing (&gt; 10% drempel) richting het goedkope hersteldal.</li>
+                                <li><strong>Dynamische Duur &amp; Eco-grens:</strong> Groeit dynamisch mee met de Eco-comfortgrens van de warmtepomp tot max 300 minuten (5 uur; zonder Eco-grens max 150m).</li>
                                 <li><strong>Dwell-Time:</strong> Minimaal 120 minuten normale werking na afloop van een blokkade.</li>
-                                <li><strong>Onbreekbaar:</strong> Kan onder geen beding worden overschreven door warmtevraag of zonne-adviezen.</li>
+                                <li><strong>Live Comfortpoort:</strong> Live bewaking op kamertemperatuur (Eco-grens) en boiler (&ge; 42 °C) geeft SG1 direct vrij zodra comfort bereikt wordt.</li>
                             </ul>
                         </div>
 
@@ -3160,7 +3160,7 @@ def predict_space_heating_w(dt: datetime, t_outdoor_c: float) -> dict:
                                 <strong class="text-red-400">forced_off</strong>
                             </div>
                             <div class="text-[10px] font-mono text-slate-400">SG1 · Prioriteit 1</div>
-                            <p class="text-[11px] text-slate-400">Spitsblokkade bij beurspiek. Max 150m cap. Niet te overschrijven.</p>
+                            <p class="text-[11px] text-slate-400">Spitsblokkade bij beurspiek. Dynamisch tot 300m (Eco-comfortgrens).</p>
                         </div>
 
                         <div class="bg-[#0B0F17] p-3 rounded-xl border border-amber-900/60 space-y-1.5">
@@ -3890,11 +3890,11 @@ def predict_space_heating_w(dt: datetime, t_outdoor_c: float) -> dict:
 
 
         <!-- MODULAR DOMAIN MODULES & CONTROLLERS -->
-    <script src="./js/i18n.js?v=0.111.0"></script>
-    <script src="./js/modules/modal_decision.js?v=0.111.0"></script>
-    <script src="./js/modules/modal_kpi_detail.js?v=0.111.0"></script>
-    <script src="./js/modules/modal_param_history.js?v=0.111.0"></script>
-    <script src="./js/modules/charts_thermal.js?v=0.111.0"></script>
-    <script src="./js/app.js?v=0.111.0"></script>
+    <script src="./js/i18n.js?v=0.112.0"></script>
+    <script src="./js/modules/modal_decision.js?v=0.112.0"></script>
+    <script src="./js/modules/modal_kpi_detail.js?v=0.112.0"></script>
+    <script src="./js/modules/modal_param_history.js?v=0.112.0"></script>
+    <script src="./js/modules/charts_thermal.js?v=0.112.0"></script>
+    <script src="./js/app.js?v=0.112.0"></script>
 </body>
 </html>

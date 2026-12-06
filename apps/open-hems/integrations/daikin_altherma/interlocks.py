@@ -39,17 +39,21 @@ class DaikinInterlock:
     enforcing safety interlocks at the hardware boundary.
     """
 
+    DEFAULT_MAX_CONTINUOUS_LOCKOUT_MINS: float = 300.0
+
     @classmethod
     def resolve_command(
         cls,
         requested_mode: Any,
         current_cv_switch_state: bool = True,
         target_temp: Optional[float] = None,
-        current_continuous_lockout_mins: float = 0.0
+        current_continuous_lockout_mins: float = 0.0,
+        max_continuous_lockout_mins: float = DEFAULT_MAX_CONTINUOUS_LOCKOUT_MINS,
     ) -> DaikinHardwareCommand:
         """
         Resolves physical states and enforces hydraulic interlocks.
-        Includes hard circuit breaker: max 150m continuous forced lockout cap.
+        Includes configurable hardware circuit breaker (default 300m / 5h ceiling;
+        live room & boiler comfort are enforced every tick by lockout_guard).
         """
         val = getattr(requested_mode, "value", requested_mode)
         req_clean = str(val).strip().lower()
@@ -61,13 +65,18 @@ class DaikinInterlock:
         # Relay-only lockout: SG1 already forces compressor and BUH off with 0 P1P2 writes;
         # leave CV master switch untouched (only SG4 isolates CV to prevent BUH firing).
         if requested_mode == "forced_off":
-            if current_continuous_lockout_mins >= 150.0:
+            cap_mins = max(60.0, float(max_continuous_lockout_mins))
+            if current_continuous_lockout_mins >= cap_mins:
                 return DaikinHardwareCommand(
                     s10s_relay_on=False,
                     s11s_relay_on=False,
                     cv_master_switch_on=True,
                     effective_mode="normal",
-                    downgrade_reason=f"Maximale aaneengesloten spitsduur bereikt ({current_continuous_lockout_mins:.0f}m >= 150m); relais SG1 vrijgegeven naar SG2 normaal tegen afkoeling"
+                    downgrade_reason=(
+                        f"Maximale aaneengesloten spitsduur bereikt "
+                        f"({current_continuous_lockout_mins:.0f}m >= {cap_mins:.0f}m); "
+                        f"relais SG1 vrijgegeven naar SG2 normaal tegen afkoeling"
+                    )
                 )
             return DaikinHardwareCommand(
                 s10s_relay_on=False,

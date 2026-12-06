@@ -8,7 +8,7 @@ Layer 3 Business & Scheduling Logic:
 """
 
 import math
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import List, Dict, Any, Tuple, Optional, Set
 
 
@@ -124,12 +124,48 @@ def detect_dynamic_price_peaks(
             h_cur = timeline_items[cur_start]["dt"].hour
             same_window = (
                 ((6 <= h_prev < 11) and (6 <= h_cur < 11)) or
-                ((16 <= h_prev < 22) and (16 <= h_cur < 22))
+                ((15 <= h_prev < 22) and (15 <= h_cur < 22))
             )
             if gap <= 4 and same_window:
                 events[-1] = (prev_start, cur_end)
             else:
                 events.append(ev)
+
+    # 3c. Split all-day high-price plateaus (spanning both morning 06:00-11:00 and evening 15:00-22:00
+    #     on the same calendar day) at the lowest-price midday slot (11:00-15:00) so morning and evening
+    #     peaks each receive their own independent candidate lockout window.
+    split_events: List[Tuple[int, int]] = []
+    for s_idx, e_idx in events:
+        sub_stack: List[Tuple[int, int]] = [(s_idx, e_idx)]
+        while sub_stack:
+            cur_s, cur_e = sub_stack.pop(0)
+            morning_days = {
+                timeline_items[k]["dt"].date()
+                for k in range(cur_s, cur_e + 1)
+                if 6 <= timeline_items[k]["dt"].hour < 11
+            }
+            evening_days = {
+                timeline_items[k]["dt"].date()
+                for k in range(cur_s, cur_e + 1)
+                if 15 <= timeline_items[k]["dt"].hour < 22
+            }
+            shared_days = sorted(morning_days & evening_days)
+            did_split = False
+            for d_shared in shared_days:
+                midday_slots = [
+                    k for k in range(cur_s, cur_e + 1)
+                    if timeline_items[k]["dt"].date() == d_shared and 11 <= timeline_items[k]["dt"].hour < 15
+                ]
+                if midday_slots:
+                    split_k = min(midday_slots, key=lambda idx_m: float(timeline_items[idx_m].get("price", 0.0)))
+                    if cur_s <= split_k < cur_e:
+                        sub_stack.insert(0, (split_k + 1, cur_e))
+                        sub_stack.insert(0, (cur_s, split_k))
+                        did_split = True
+                        break
+            if not did_split:
+                split_events.append((cur_s, cur_e))
+    events = split_events
 
     # 4. Formuleer Peak Events met Duur-Cap en Crest Focus
     peak_objects = []
@@ -156,20 +192,20 @@ def detect_dynamic_price_peaks(
 
         # Check of het cluster (of de piek daarbinnen) in een spitsvenster valt:
         # Ochtendspits: 06:00 - 11:00
-        # Avondspits: 16:00 - 22:00 (vroege flank kan al om 16:30/16:45 beginnen)
+        # Avondspits: 15:00 - 22:00 (vroege winterflank kan al om 15:00 beginnen)
         cluster_hours = {timeline_items[k]["dt"].hour for k in range(s_idx, e_idx + 1)}
         peak_k = s_idx + cluster_prices.index(max_p)
         peak_h = timeline_items[peak_k]["dt"].hour
 
         is_ochtend = (6 <= peak_h < 11) or any(6 <= ch < 11 for ch in cluster_hours)
-        is_avond = (16 <= peak_h < 22) or any(16 <= ch < 22 for ch in cluster_hours)
+        is_avond = (15 <= peak_h < 22) or any(15 <= ch < 22 for ch in cluster_hours)
         is_spits_window = is_ochtend or is_avond
 
-        if (16 <= peak_h < 22) or is_avond:
+        if (15 <= peak_h < 22) or (is_avond and not (6 <= peak_h < 11)):
             name = "Avondspits"
         elif (6 <= peak_h < 11) or is_ochtend:
             name = "Ochtendspits"
-        elif 11 <= peak_h < 16:
+        elif 11 <= peak_h < 15:
             name = "Middagpiek"
         else:
             name = "Nachttarief"
@@ -197,25 +233,53 @@ def detect_dynamic_price_peaks(
         )
 
         # Vind de top-kam binnen het cluster (bij een al lopende blokkade op slot 0 blijft de kam verankerd op slot 0)
-        # Strikte spitsuur-guard: een harde blokkade mag alleen in echte spitsuren (06:00-11:00 of 16:00-22:00) vallen,
-        # nooit uitlekken naar nachturen (22:00-06:00) of daluren (11:00-16:00).
+        # Strikte spitsuur-guard: een harde blokkade mag alleen in echte spitsuren (06:00-11:00 of 15:00-22:00) vallen,
+        # nooit uitlekken naar nachturen (22:00-06:00) of daluren (11:00-15:00).
         def _in_spits_hour(slot_i: int) -> bool:
             h_i = timeline_items[slot_i]["dt"].hour
-            return (6 <= h_i < 11) or (16 <= h_i < 22)
+            return (6 <= h_i < 11) or (15 <= h_i < 22)
+
+        def _in_same_spits_band(slot_i: int, band_is_evening: bool) -> bool:
+            h_i = timeline_items[slot_i]["dt"].hour
+            return (15 <= h_i < 22) if band_is_evening else (6 <= h_i < 11)
+
+        band_is_evening = (name == "Avondspits")
+        cand_start_idx = -1
+        cand_end_idx = -1
 
         if is_hard_cluster and max_slots_cap > 0:
             if is_in_flight_continuation:
                 hard_start_idx = 0
                 hard_end_idx = min(e_idx, max_slots_cap - 1)
+                cand_start_idx = 0
+                cand_end_idx = e_idx
             else:
                 # Beperk kandidaat-kam tot aaneengesloten spitsuren binnen het cluster
-                spits_indices = [k for k in range(s_idx, e_idx + 1) if _in_spits_hour(k)]
+                spits_indices = [k for k in range(s_idx, e_idx + 1) if _in_same_spits_band(k, band_is_evening)]
+                if len(spits_indices) < 2:
+                    spits_indices = [k for k in range(s_idx, e_idx + 1) if _in_spits_hour(k)]
                 if len(spits_indices) < 2:
                     is_hard_cluster = False
                     hard_start_idx = -1
                     hard_end_idx = -1
                 else:
                     sp_s, sp_e = spits_indices[0], spits_indices[-1]
+                    # Expose contiguous candidate spits range for Layer 3 economic window optimization.
+                    # Allow high-shoulder tail slots strictly inside the same spits band when prices are
+                    # still significantly elevated (>= p_med + €0.10 and >= 70% of cluster average),
+                    # so prolonged extreme peaks can align their restart cleanly with the post-peak tariff drop.
+                    cand_start_idx = sp_s
+                    cand_end_idx = sp_e
+                    tail_floor = max(p_med + 0.10, 0.70 * avg_p)
+                    k_tail = sp_e + 1
+                    while (
+                        k_tail < n
+                        and (k_tail - sp_e) <= 8
+                        and _in_same_spits_band(k_tail, band_is_evening)
+                        and float(timeline_items[k_tail].get("price", 0.0)) >= tail_floor
+                    ):
+                        cand_end_idx = k_tail
+                        k_tail += 1
                     sp_len = sp_e - sp_s + 1
                     if sp_len > max_slots_cap:
                         best_sub_start = sp_s
@@ -291,6 +355,8 @@ def detect_dynamic_price_peaks(
             "hard_start_time": h_start_lbl,
             "hard_end_time": h_end_lbl,
             "hard_duration_mins": h_dur_mins,
+            "cand_start_idx": cand_start_idx if (is_hard_cluster and cand_start_idx >= 0) else -1,
+            "cand_end_idx": cand_end_idx if (is_hard_cluster and cand_end_idx >= 0) else -1,
             "max_price": round(max_p, 4),
             "avg_price": round(avg_p, 4),
             "delta_median": round(max_p - p_med, 4),
@@ -517,3 +583,80 @@ def extract_plan_heating_ranges(slots: List[Any], history_count: int = 0, is_15m
             "is_autonomous": not is_openhems
         })
     return ranges
+
+
+_DUTCH_DAYS_SHORT = ("Ma", "Di", "Wo", "Do", "Vr", "Za", "Zo")
+
+
+def _slot_datetime(slot: Any) -> Optional[datetime]:
+    """Extracts a datetime from a canonical DispatchPlanSlot (dt_iso) or dict/object with dt."""
+    dt_val = getattr(slot, "dt", None)
+    if isinstance(dt_val, datetime):
+        return dt_val
+    dt_iso = getattr(slot, "dt_iso", None)
+    if not dt_iso and isinstance(slot, dict):
+        dt_iso = slot.get("dt_iso") or slot.get("dt")
+    if isinstance(dt_iso, datetime):
+        return dt_iso
+    if isinstance(dt_iso, str) and dt_iso:
+        try:
+            return datetime.fromisoformat(dt_iso)
+        except ValueError:
+            return None
+    return None
+
+
+def filter_dynamic_peaks_for_horizon(
+    dynamic_peaks: Optional[List[Dict[str, Any]]],
+    plan_slots: Optional[List[Any]],
+    display_slot_count: int,
+) -> List[Dict[str, Any]]:
+    """
+    Filters canonical 15-minute `dynamic_peaks` to those overlapping the active
+    display horizon `[0 .. display_slot_count - 1]` and enriches each copy with
+    calendar day metadata (`day_offset`, `day_label`, `truncated_by_horizon`) so
+    multi-day peaks never bleed into the 24h view or collide without a day prefix.
+    """
+    if not dynamic_peaks or display_slot_count <= 0:
+        return []
+
+    slots = plan_slots or []
+    base_dt = _slot_datetime(slots[0]) if slots else None
+    base_date = base_dt.date() if base_dt else None
+
+    filtered: List[Dict[str, Any]] = []
+    for raw_peak in dynamic_peaks:
+        if not isinstance(raw_peak, dict):
+            continue
+        s_idx = int(raw_peak.get("start_idx", 0))
+        e_idx = int(raw_peak.get("end_idx", s_idx))
+        if s_idx >= display_slot_count or e_idx < 0:
+            continue
+
+        peak = dict(raw_peak)
+        peak["truncated_by_horizon"] = e_idx >= display_slot_count
+
+        # Annotate day label & offset from canonical slot timestamp
+        if slots:
+            clamped_idx = max(0, min(s_idx, len(slots) - 1))
+            slot_dt = _slot_datetime(slots[clamped_idx])
+            if slot_dt is not None:
+                peak["day_label"] = _DUTCH_DAYS_SHORT[slot_dt.weekday()]
+                if base_date is not None:
+                    peak["day_offset"] = (slot_dt.date() - base_date).days
+
+        # If a hard crest begins completely outside the visible horizon, do not
+        # report it as an active hard lockout inside this horizon window.
+        if peak.get("is_hard_lockout"):
+            hs = int(peak.get("hard_start_idx", -1))
+            he = int(peak.get("hard_end_idx", -1))
+            if hs >= display_slot_count or he < 0:
+                peak["is_hard_lockout"] = False
+                peak["hard_start_idx"] = -1
+                peak["hard_end_idx"] = -1
+                peak["hard_start_time"] = None
+                peak["hard_end_time"] = None
+                peak["hard_duration_mins"] = 0
+
+        filtered.append(peak)
+    return filtered

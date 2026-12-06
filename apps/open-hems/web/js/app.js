@@ -2789,6 +2789,10 @@
                 }
 
                 // Render Horizontal Mode Timeline Bar & Dynamic Rolling Ticks
+                const envTitleEl = document.getElementById('dhw-envelope-title');
+                if (envTitleEl) {
+                    envTitleEl.innerText = `Warmtepomp & Boiler: ${horizonVal === '48h' ? '48-Uurs' : '24-Uurs'} Operating Envelope`;
+                }
                 const tlContainer = document.getElementById('dhw-timeline-bar');
                 const ticksContainer = document.getElementById('dhw-timeline-ticks');
                 if (tlContainer && data.dhw_mode_timeline) {
@@ -2807,12 +2811,60 @@
                 }
 
                 // Update Dynamic Spitsblokkades Summary Card & Decision Box
-                const dynPeaks = data.dynamic_peaks || [];
+                const maxHorizonSlots15m = horizonVal === '48h' ? 192 : 96;
+                const rawDynPeaks = data.dynamic_peaks || [];
+                const dynPeaks = rawDynPeaks.filter(p => {
+                    if (typeof p.start_idx === 'number' && p.start_idx >= maxHorizonSlots15m) return false;
+                    return true;
+                });
                 window.__lastDynamicPeaks = dynPeaks;
                 const hTitle = document.getElementById('dhw-dyn-lockout-title');
                 const hHours = document.getElementById('dhw-dyn-lockout-hours');
                 const hSub = document.getElementById('dhw-dyn-lockout-sub');
                 const spitsDetailEl = document.getElementById('dhw-box-spits-detail');
+
+                const fmtDecNl = (val, digits = 1) => Number(val || 0).toFixed(digits).replace('.', ',');
+                const peakNameCounts = dynPeaks.reduce((acc, p) => {
+                    const key = p.name || 'Spits';
+                    acc[key] = (acc[key] || 0) + 1;
+                    return acc;
+                }, {});
+                const formatPeakPrefix = (p) => {
+                    if (!p.day_label) return '';
+                    const duplicateName = (peakNameCounts[p.name || 'Spits'] || 0) > 1;
+                    if (horizonVal === '48h' || duplicateName || (typeof p.day_offset === 'number' && p.day_offset > 0)) {
+                        return `${p.day_label} `;
+                    }
+                    return '';
+                };
+                const formatPeakReason = (p) => {
+                    const econ = p.economics || null;
+                    if (p.is_hard_lockout && p.hard_start_time) {
+                        if (econ && typeof econ.saving_pct === 'number') {
+                            return `bespaart ${fmtDecNl(econ.saving_pct, 1)}%`;
+                        }
+                        return 'hard uit (SG1)';
+                    }
+                    if (p.override_suppressed) return 'handmatig overschreven';
+                    if (econ && econ.blocked_by === 'below_saving_threshold') {
+                        const pct = fmtDecNl(econ.saving_pct, 1);
+                        const thr = fmtDecNl(econ.effective_threshold_pct ?? econ.min_saving_pct ?? 10, 0);
+                        return `doorlopen (${pct}% ≤ ${thr}%)`;
+                    }
+                    if (econ && (econ.blocked_by === 'cv_comfort_start' || econ.blocked_by === 'cv_comfort_min')) {
+                        return 'doorlopen (comfortgrens)';
+                    }
+                    if (econ && econ.blocked_by === 'insufficient_recovery_headroom') {
+                        return 'doorlopen (inhaalcapaciteit)';
+                    }
+                    if (p.severity_label && String(p.severity_label).toLowerCase().includes('prognose')) {
+                        return 'prijsprognose';
+                    }
+                    if (typeof p.delta_median === 'number' && p.delta_median < 0.05) {
+                        return `spread +€${fmtDecNl(p.delta_median, 3)} < €0,05`;
+                    }
+                    return 'zacht advies (doorlopen)';
+                };
 
                 if (dynPeaks.length === 0) {
                     if (hTitle) hTitle.innerText = '✨ Spitsblokkades: Geen';
@@ -2821,29 +2873,72 @@
                         hHours.className = 'text-xs font-bold text-emerald-400';
                     }
                     if (hSub) hSub.innerText = 'Tarief schommelt minimaal: warmtepomp mag overdag vrij opereren.';
-                    if (spitsDetailEl) spitsDetailEl.innerHTML = '<span class="text-emerald-400 font-bold">Geen prijspieken gedetecteerd 🔓 (volledige vrijloop)</span>';
-                } else {
-                    const hardMins = dynPeaks.reduce((acc, p) => acc + (p.hard_duration_mins || (p.is_hard_lockout ? p.duration_mins : 0)), 0);
-                    const hardHours = (hardMins / 60).toFixed(1);
-                    if (hTitle) hTitle.innerText = `🚫 Spitsblokkades (${hardHours} Uur)`;
-                    if (hHours) {
-                        hHours.innerText = dynPeaks.map(p => {
-                            if (p.hard_start_time) {
-                                return `${p.name} ${p.hard_start_time}–${p.hard_end_time} (${p.hard_duration_mins}m 🔒)`;
-                            } else {
-                                return `${p.name} ${p.start_time}–${p.end_time} (${p.duration_mins}m ⚠️)`;
-                            }
-                        }).join(' · ');
-                        hHours.className = hardMins > 0 ? 'text-xs font-bold text-red-400' : 'text-xs font-bold text-amber-400';
-                    }
-                    const maxPeakP = Math.max(...dynPeaks.map(p => p.max_price));
-                    if (hSub) hSub.innerText = `Piekhoogte tot €${maxPeakP.toFixed(3)}/kWh. Gecapt op max 2,5u tegen woningafkoeling.`;
                     if (spitsDetailEl) {
-                        spitsDetailEl.innerHTML = dynPeaks.map(p => {
-                            const badgeColor = p.is_hard_lockout ? 'text-red-300' : 'text-amber-300';
-                            const icon = p.is_hard_lockout ? '🔒' : '⚠️';
-                            return `<span class="${badgeColor} font-bold">${p.name} ${p.start_time}–${p.end_time} (${p.duration_mins}m ${icon})</span>`;
-                        }).join(' · ');
+                        spitsDetailEl.textContent = '';
+                        const sp = document.createElement('span');
+                        sp.className = 'text-emerald-400 font-bold';
+                        sp.textContent = 'Geen prijspieken gedetecteerd 🔓 (volledige vrijloop)';
+                        spitsDetailEl.appendChild(sp);
+                    }
+                } else {
+                    const hardMins = dynPeaks.reduce((acc, p) => acc + (p.is_hard_lockout ? (p.hard_duration_mins || p.duration_mins || 0) : 0), 0);
+                    const hardHours = fmtDecNl(hardMins / 60, 1);
+                    if (hTitle) {
+                        if (hardMins > 0) {
+                            hTitle.innerText = `🚫 Spitsblokkades (${hardHours}u hard)`;
+                        } else {
+                            const piekWord = dynPeaks.length === 1 ? 'piek' : 'pieken';
+                            hTitle.innerText = `⚠️ Spitsadvies (${dynPeaks.length} ${piekWord} · 0,0u hard)`;
+                        }
+                    }
+                    if (hHours) {
+                        hHours.textContent = '';
+                        hHours.className = 'space-y-1 text-xs';
+                        dynPeaks.forEach(p => {
+                            const isHard = Boolean(p.is_hard_lockout && p.hard_start_time);
+                            const row = document.createElement('div');
+                            row.className = 'flex flex-wrap items-baseline gap-x-1.5 leading-snug';
+                            const mainSpan = document.createElement('span');
+                            mainSpan.className = isHard ? 'font-bold text-red-400' : 'font-bold text-amber-400';
+                            const prefix = formatPeakPrefix(p);
+                            if (isHard) {
+                                mainSpan.textContent = `🔒 ${prefix}${p.name} ${p.hard_start_time}–${p.hard_end_time} (${p.hard_duration_mins}m)`;
+                            } else {
+                                mainSpan.textContent = `⚠️ ${prefix}${p.name} ${p.start_time}–${p.end_time} (${p.duration_mins}m)`;
+                            }
+                            const reasonSpan = document.createElement('span');
+                            reasonSpan.className = isHard ? 'text-[10px] font-sans font-normal text-red-300/80' : 'text-[10px] font-sans font-normal text-slate-400';
+                            reasonSpan.textContent = `· ${formatPeakReason(p)}`;
+                            row.appendChild(mainSpan);
+                            row.appendChild(reasonSpan);
+                            hHours.appendChild(row);
+                        });
+                    }
+                    const maxPeakP = Math.max(...dynPeaks.map(p => Number(p.max_price || 0)));
+                    if (hSub) {
+                        if (hardMins > 0) {
+                            hSub.innerText = `Piekhoogte tot €${fmtDecNl(maxPeakP, 3)}/kWh. Harde SG1-blokkades gecapt op max 2,5u tegen woningafkoeling.`;
+                        } else {
+                            hSub.innerText = `Piekhoogte tot €${fmtDecNl(maxPeakP, 3)}/kWh. Geen harde SG1-blokkade: doorlopen is voordeliger (drempel >10%).`;
+                        }
+                    }
+                    if (spitsDetailEl) {
+                        spitsDetailEl.textContent = '';
+                        dynPeaks.forEach((p, idx) => {
+                            if (idx > 0) {
+                                spitsDetailEl.appendChild(document.createTextNode(' · '));
+                            }
+                            const isHard = Boolean(p.is_hard_lockout && p.hard_start_time);
+                            const sp = document.createElement('span');
+                            sp.className = isHard ? 'text-red-300 font-bold' : 'text-amber-300 font-bold';
+                            const prefix = formatPeakPrefix(p);
+                            if (isHard) {
+                                sp.textContent = `${prefix}${p.name} ${p.hard_start_time}–${p.hard_end_time} (${p.hard_duration_mins}m 🔒)`;
+                            } else {
+                                sp.textContent = `${prefix}${p.name} ${p.start_time}–${p.end_time} (${p.duration_mins}m ⚠️)`;
+                            }
+                            spitsDetailEl.appendChild(sp);
+                        });
                     }
                 }
                 if (ticksContainer && labels && labels.length > 0) {
@@ -2877,16 +2972,36 @@
                         modeEl.className = 'text-xs font-bold text-slate-300';
                     }
                 }
-                if (document.getElementById('dhw-summary-times') && dSum.run_start) {
-                    document.getElementById('dhw-summary-times').innerText = `Venster: ${dSum.run_start} – ${dSum.run_end} (${dSum.run_duration_min} min)`;
+                const hasPlannedDhwRun = Number(dSum.run_duration_min || 0) > 0 && dSum.run_start && dSum.run_start !== 'Geen run';
+                const timesEl = document.getElementById('dhw-summary-times');
+                if (timesEl) {
+                    if (hasPlannedDhwRun) {
+                        timesEl.innerText = `Venster: ${dSum.run_start} – ${dSum.run_end} (${dSum.run_duration_min} min)`;
+                    } else {
+                        timesEl.innerText = 'Geen geforceerde DHW-run gepland';
+                    }
                 }
-                if (document.getElementById('dhw-summary-energy') && dSum.total_stroom_kwh) {
-                    const thKwh = (dSum.target_temp_c >= 55 ? '8.1 kWh_th' : '4.1 kWh_th');
-                    document.getElementById('dhw-summary-energy').innerText = `~${dSum.total_stroom_kwh} kWh stroom (${thKwh})`;
+                const energyEl = document.getElementById('dhw-summary-energy');
+                const showerEl = document.getElementById('dhw-summary-shower');
+                const dhwKwh = Number(dSum.total_stroom_kwh || 0);
+                if (energyEl) {
+                    if (hasPlannedDhwRun && dhwKwh > 0) {
+                        const thKwh = (dSum.target_temp_c >= 55 ? '8,1 kWh_th' : '4,1 kWh_th');
+                        energyEl.className = dSum.target_temp_c >= 55 ? 'text-xs font-bold text-purple-300' : 'text-xs font-bold text-emerald-400';
+                        energyEl.innerText = `~${fmtDecNl(dhwKwh, 1)} kWh stroom (${thKwh})`;
+                    } else {
+                        energyEl.className = 'text-xs font-bold text-slate-300';
+                        energyEl.innerText = '0,0 kWh (geen geforceerde lading)';
+                    }
                 }
-                if (document.getElementById('dhw-summary-shower') && dSum.target_temp_c) {
-                    const liters = dSum.target_temp_c >= 55 ? '~715L' : '~496L';
-                    document.getElementById('dhw-summary-shower').innerText = `Mengcapaciteit ${liters} douchewater van 38°C.`;
+                if (showerEl) {
+                    if (hasPlannedDhwRun && dSum.target_temp_c) {
+                        const liters = dSum.target_temp_c >= 55 ? '~715L' : '~496L';
+                        showerEl.innerText = `Mengcapaciteit ${liters} douchewater van 38°C.`;
+                    } else {
+                        const targetC = dSum.target_temp_c ? Number(dSum.target_temp_c).toFixed(0) : '50';
+                        showerEl.innerText = `Boilervat op eigen Daikin-thermostaat (doel ${targetC}°C).`;
+                    }
                 }
 
 

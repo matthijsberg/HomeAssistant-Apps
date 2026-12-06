@@ -2,6 +2,20 @@
 
 All notable changes to **KiCad Headless MCP** follow Semantic Versioning.
 
+## [0.2.2] - 2026-12-06
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Upgraded `fastmcp` from `3.4.11` to `3.4.13` (includes Dependabot PR #25's `3.4.12` CLI quoting & OAuth issuer binding fixes plus `3.4.13` resource URI spelling authorization fix)
+- ⬆️ Upgraded `uvicorn[standard]` from `0.54.0` to `0.55.0` and refreshed `uv.lock`
+
+## 🧰 Maintenance
+
+- 🏷️ Synchronized package `__version__`, `pyproject.toml`, and `config.yaml` to `0.2.2`
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_f569cd81b9`, Verdict: CLEAN]
+
 ## [0.2.1] - 2026-11-29
 ### Security
 - Upgraded `PyYAML` from `6.0.3` to `6.0.4` (Dependabot PR #24, fixing exponential merge-key expansion DoS `yaml/pyyaml#937` and bundling `libyaml 0.2.6`).

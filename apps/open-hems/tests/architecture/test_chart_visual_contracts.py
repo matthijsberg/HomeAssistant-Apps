@@ -42,7 +42,7 @@ def test_all_pages_overlay_invariants_across_resolutions():
             s_idx, e_idx = s["start_idx"], s["end_idx"]
             assert 0 <= s_idx <= e_idx < total_slots, f"Spitsblok range out of bounds ({res_label}): {s}"
             dur_slots = e_idx - s_idx + 1
-            max_dur = 20 if is_15m else 5  # max 5 hours
+            max_dur = 20 if is_15m else 6  # max 5 hours (spans up to 6 clock-hour bars when starting off :00)
             assert dur_slots <= max_dur, f"Spitsblok duration excessive ({res_label}): {dur_slots} > {max_dur}"
             for i in range(s_idx, e_idx + 1):
                 spits_set.add(i)

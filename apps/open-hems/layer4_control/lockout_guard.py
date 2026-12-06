@@ -26,6 +26,7 @@ from layer3_scheduling.lockout_economics import (
     CV_LOCKOUT_MIN_COMFORT_MARGIN_C,
     CV_LOCKOUT_START_MARGIN_C,
     DHW_LOCKOUT_COMFORT_MIN_C,
+    resolve_cv_lockout_floors,
 )
 
 
@@ -48,6 +49,8 @@ def evaluate_live_lockout_guard(
     dhw_setpoint_c: float = 50.0,
     room_temp_c: Optional[float] = None,
     room_setpoint_c: Optional[float] = None,
+    eco_room_temp_c: Optional[float] = None,
+    use_eco_floor: bool = True,
     currently_in_sg1: bool = False,
     prev_dhw_heating_observed: bool = False,
     dhw_hysteresis_c: float = 0.2,
@@ -120,8 +123,14 @@ def evaluate_live_lockout_guard(
     if room_temp_c is not None and room_setpoint_c is not None:
         r_t = float(room_temp_c)
         sp = float(room_setpoint_c)
-        start_floor = round(sp - float(cv_start_margin_c), 2)
-        min_floor = round(sp - float(cv_min_margin_c), 2)
+        start_floor, min_floor, floor_src = resolve_cv_lockout_floors(
+            target_room_c=sp,
+            eco_room_temp_c=eco_room_temp_c,
+            use_eco_floor=use_eco_floor,
+            start_margin_c=float(cv_start_margin_c),
+            min_margin_c=float(cv_min_margin_c),
+        )
+        floor_tag = f"Eco-grens {min_floor:.1f}°C" if floor_src == "hp_eco_preset" else f"comfortminimum {min_floor:.1f}°C"
 
         if r_t < min_floor - 1e-6:
             return LiveLockoutGuardResult(
@@ -129,8 +138,8 @@ def evaluate_live_lockout_guard(
                 deferred=True,
                 guard_type="cv_comfort_min",
                 reason=(
-                    f"Spitsblok vrijgegeven: woonkamer ({r_t:.1f}°C) onder comfortminimum "
-                    f"({min_floor:.1f}°C, setpoint {sp:.1f}°C)."
+                    f"Spitsblok vrijgegeven: woonkamer ({r_t:.1f}°C) onder {floor_tag} "
+                    f"(setpoint {sp:.1f}°C)."
                 ),
                 trigger_replan=True,
             )
@@ -142,7 +151,7 @@ def evaluate_live_lockout_guard(
                 guard_type="cv_comfort_start",
                 reason=(
                     f"Spitsblok geweigerd: woonkamer ({r_t:.1f}°C) reeds onder startgrens "
-                    f"({start_floor:.1f}°C, setpoint {sp:.1f}°C)."
+                    f"({start_floor:.1f}°C, {floor_tag}, setpoint {sp:.1f}°C)."
                 ),
                 trigger_replan=True,
             )

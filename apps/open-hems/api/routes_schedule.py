@@ -692,7 +692,11 @@ def handle_get(handler, path: str, qp: dict) -> bool:
         all_advices = hist_advices + advices
         all_dhw_timeline = hist_dhw_timeline + dhw_mode_timeline
 
-        from layer3_scheduling.peak_detection import extract_plan_spitsblok_ranges, extract_plan_soft_advice_ranges
+        from layer3_scheduling.peak_detection import (
+            extract_plan_spitsblok_ranges,
+            extract_plan_soft_advice_ranges,
+            filter_dynamic_peaks_for_horizon,
+        )
         from layer3_scheduling.storage_valuation import calculate_storage_valuation
         from layer3_scheduling.cost_matrix_builder import build_cost_matrix_payload
 
@@ -700,6 +704,16 @@ def handle_get(handler, path: str, qp: dict) -> bool:
         display_slots = plan.slots[:(n_future if is_15m else n_future * 4)] if (plan and plan.slots) else []
         forced_off_ranges = extract_plan_spitsblok_ranges(display_slots, history_count=len(hist_pts), is_15m=is_15m)
         advised_off_ranges = extract_plan_soft_advice_ranges(display_slots, history_count=len(hist_pts), is_15m=is_15m)
+        display_dynamic_peaks = filter_dynamic_peaks_for_horizon(
+            plan.dynamic_peaks if plan else dynamic_peaks,
+            plan.slots if plan else [],
+            len(display_slots) if display_slots else (n_future if is_15m else n_future * 4),
+        )
+        dhw_planning_summary["dynamic_peaks"] = display_dynamic_peaks
+        dhw_planning_summary["spits_lockout_hours"] = round(
+            sum(p.get("hard_duration_mins", 0) for p in display_dynamic_peaks if p.get("is_hard_lockout")) / 60.0,
+            1,
+        )
 
         future_lockouts = set()
         for rng in forced_off_ranges:
@@ -761,7 +775,7 @@ def handle_get(handler, path: str, qp: dict) -> bool:
             "battery_simulated": bool(sim_battery_param and not battery_installed),
             "export_prices_eur": all_export_prices,
             "dhw_mode_timeline": all_dhw_timeline,
-            "dynamic_peaks": plan.dynamic_peaks if plan else dynamic_peaks,
+            "dynamic_peaks": display_dynamic_peaks,
             "forced_off_ranges": forced_off_ranges,
             "advised_off_ranges": advised_off_ranges,
             "dhw_planning_summary": dhw_planning_summary,

@@ -1,6 +1,6 @@
 name: "KiCad Headless MCP"
 description: "Lightweight headless KiCad 9, ngspice, atopile & circuit-rule validation Streamable HTTP MCP server for AI-assisted electronics design, simulation, DRC/ERC, 2D/3D renders, Gerber/Excellon, BOM & STEP exports"
-version: "0.2.1"
+version: "0.2.2"
 slug: "kicad_mcp"
 init: false
 arch:

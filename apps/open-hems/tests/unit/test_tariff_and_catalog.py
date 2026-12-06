@@ -167,3 +167,55 @@ def test_dynamic_peaks_macro_clustering_and_anti_cycling():
     for j in range(len(hard_slots) - 1):
         # All hard slots must be contiguous without gaps!
         assert hard_slots[j+1] == hard_slots[j] + 1
+
+
+def test_advised_off_mode_catalog_has_diagonal_pattern():
+    """Verify advised_off carries amber diagonal hatching matching the legend and charts."""
+    meta = get_mode_meta("advised_off", "thermal_buffer")
+    assert meta["color_hex"] == "#F59E0B"
+    assert "repeating-linear-gradient" in meta["css_pattern"]
+    assert "#F59E0B" in meta["css_pattern"]
+
+
+def test_filter_dynamic_peaks_for_horizon_24h_vs_48h():
+    """Verify 24h filtering drops day-2 peaks, attaches day labels, and never mutates input."""
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    from layer3_scheduling.peak_detection import filter_dynamic_peaks_for_horizon
+
+    # Monday 30 Nov 2026 18:00 CET
+    base_dt = datetime(2026, 11, 30, 18, 0, tzinfo=ZoneInfo("Europe/Amsterdam"))
+    slots = [
+        SimpleNamespace(dt_iso=(base_dt + timedelta(minutes=15 * i)).isoformat())
+        for i in range(192)
+    ]
+    raw_peaks = [
+        # Tue 08:45-10:15 (slots 59..64) -> inside 24h
+        {"start_idx": 59, "end_idx": 64, "start_time": "08:45", "end_time": "10:15", "duration_mins": 90, "name": "Ochtendspits", "is_hard_lockout": False, "hard_start_idx": -1, "hard_end_idx": -1, "hard_duration_mins": 0},
+        # Tue 14:30-19:15 (slots 82..100) -> starts inside 24h, hard crest starts at 96 (outside 24h)
+        {"start_idx": 82, "end_idx": 100, "start_time": "14:30", "end_time": "19:15", "duration_mins": 285, "name": "Avondspits", "is_hard_lockout": True, "hard_start_idx": 96, "hard_end_idx": 100, "hard_start_time": "18:00", "hard_end_time": "19:15", "hard_duration_mins": 75},
+        # Wed 16:00-18:00 (slots 184..191) -> outside 24h, inside 48h
+        {"start_idx": 184, "end_idx": 191, "start_time": "16:00", "end_time": "18:00", "duration_mins": 120, "name": "Avondspits", "is_hard_lockout": False, "hard_start_idx": -1, "hard_end_idx": -1, "hard_duration_mins": 0},
+    ]
+
+    peaks_24h = filter_dynamic_peaks_for_horizon(raw_peaks, slots, display_slot_count=96)
+    assert len(peaks_24h) == 2
+    assert peaks_24h[0]["day_label"] == "Di"
+    assert peaks_24h[0]["day_offset"] == 1
+    assert peaks_24h[0]["truncated_by_horizon"] is False
+    assert peaks_24h[1]["day_label"] == "Di"
+    assert peaks_24h[1]["truncated_by_horizon"] is True
+    # Hard crest starting at slot 96 is outside the 24h window -> cleared in copy only
+    assert peaks_24h[1]["is_hard_lockout"] is False
+    assert peaks_24h[1]["hard_duration_mins"] == 0
+    # Original peak object untouched
+    assert raw_peaks[1]["is_hard_lockout"] is True
+    assert raw_peaks[1]["hard_duration_mins"] == 75
+
+    peaks_48h = filter_dynamic_peaks_for_horizon(raw_peaks, slots, display_slot_count=192)
+    assert len(peaks_48h) == 3
+    assert [p["day_label"] for p in peaks_48h] == ["Di", "Di", "Wo"]
+    assert [p["day_offset"] for p in peaks_48h] == [1, 1, 2]
+    assert peaks_48h[1]["is_hard_lockout"] is True
+    assert peaks_48h[1]["hard_duration_mins"] == 75

@@ -277,3 +277,110 @@ def test_rule4_cold_start_defrost_penalty_applies_at_or_below_2c():
     assert res_cold.cold_start_defrost_kwh >= 0.35
     assert res_cold.startup_penalty_eur > res_mild.startup_penalty_eur
     assert res_mild.cold_start_defrost_kwh == 0.0
+
+
+def test_hp_eco_floor_resolution_and_clamping():
+    from layer3_scheduling.lockout_economics import resolve_cv_lockout_floors
+
+    # Normal Daikin Eco preset 19.0°C at 20.5°C setpoint -> min 19.0°C, start 19.3°C
+    start_f, min_f, src = resolve_cv_lockout_floors(20.5, eco_room_temp_c=19.0, use_eco_floor=True)
+    assert src == "hp_eco_preset"
+    assert min_f == 19.0
+    assert start_f == 19.3
+
+    # Extreme/misconfigured Eco preset 12.0°C -> safely clamped to target - 2.5°C (18.0°C)
+    start_c, min_c, src_c = resolve_cv_lockout_floors(20.5, eco_room_temp_c=12.0, use_eco_floor=True)
+    assert src_c == "hp_eco_preset"
+    assert min_c == 18.0
+    assert start_c == 18.3
+
+    # Disabled use_eco_floor -> falls back to tight setpoint margin (20.3 / 20.0)
+    start_d, min_d, src_d = resolve_cv_lockout_floors(20.5, eco_room_temp_c=19.0, use_eco_floor=False)
+    assert src_d == "setpoint_margin"
+    assert min_d == 20.0
+    assert start_d == 20.3
+
+
+def test_all_day_extreme_plateau_splits_and_optimizes_tail_with_eco_floor():
+    """
+    Reproduces an extreme all-day high-price day (€0.85-€1.00 from 07:30-19:45, dropping to €0.45 after 20:30):
+      1. Macro plateau splits into separate Ochtendspits and Avondspits.
+      2. Economic window optimizer aligns evening lockout with the post-peak tariff drop instead of restarting
+         mid-peak into €0.90/kWh.
+      3. With HP Eco preset (19.0°C), lockout extends dynamically beyond 2.5h up to 5.0h while preserving >= 19.0°C.
+    """
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from layer1_data_collection.sanitizer import TelemetrySanitizer
+    from layer3_scheduling.central_planner import CentralPlanner
+    from layer3_scheduling.plan_store import PlanStore
+
+    ams = ZoneInfo("Europe/Amsterdam")
+    now = datetime(2026, 12, 4, 0, 0, tzinfo=ams)
+    raw_prices = []
+    raw_weather = []
+    for i in range(96):
+        dt = now + timedelta(minutes=15 * i)
+        h = dt.hour + dt.minute / 60.0
+        if 7.5 <= h < 11.0:
+            p = 0.93
+        elif 11.0 <= h < 15.0:
+            p = 0.78 if 12.0 <= h < 13.0 else 0.82
+        elif 15.0 <= h < 19.75:
+            p = 0.96 if 15.5 <= h < 17.5 else 0.90
+        elif 19.75 <= h < 20.5:
+            p = 0.70
+        else:
+            p = 0.45
+        raw_prices.append({"dt": dt.isoformat(), "price": p})
+        raw_weather.append({"dt": dt.isoformat(), "temperature": 6.5 if h < 19.0 else 5.2})
+
+    frame = TelemetrySanitizer.sanitize(
+        now=now,
+        raw_prices=raw_prices,
+        raw_solar=[],
+        raw_weather=raw_weather,
+        raw_unallocated_matrix=[0.45] * 672,
+        current_dhw_temp=49.0,
+        current_room_temp=20.5,
+        current_floor_temp=22.2,
+        target_room_temp=20.5,
+        thermostat_setpoint=20.5,
+        eco_room_temp=19.0,
+        last_hardware_reading_time=now,
+        horizon_slots=96,
+        step_mins=15,
+    )
+    plan = CentralPlanner.plan(frame, current_dhw_temp=49.0, store=PlanStore())
+    morning = [p for p in plan.dynamic_peaks if p["name"] == "Ochtendspits"]
+    evening = [p for p in plan.dynamic_peaks if p["name"] == "Avondspits"]
+    assert len(morning) == 1
+    assert len(evening) == 1
+    assert evening[0]["is_hard_lockout"] is True
+    # Dynamically exceeds old 150m cap and aligns end with post-peak drop (20:30)
+    assert evening[0]["hard_duration_mins"] >= 240
+    assert evening[0]["hard_duration_mins"] <= 300
+    assert evening[0]["economics"]["comfort_floor_source"] == "hp_eco_preset"
+    assert evening[0]["economics"]["min_comfort_floor_c"] == 19.0
+    assert evening[0]["economics"]["saving_pct"] > 20.0
+
+
+def test_peak_lockout_extended_settings_validation():
+    s = effective_peak_lockout_settings({})
+    assert s["min_saving_pct"] == 10.0
+    assert s["max_lockout_mins"] == 300.0
+    assert s["use_hp_eco_floor"] is True
+
+    clean = validate_peak_lockout_settings({
+        "min_saving_pct": 8.0,
+        "max_lockout_mins": 240,
+        "use_hp_eco_floor": False,
+    })
+    assert clean == {"min_saving_pct": 8.0, "max_lockout_mins": 240.0, "use_hp_eco_floor": False}
+
+    with pytest.raises(ValueError):
+        validate_peak_lockout_settings({"max_lockout_mins": 45})
+    with pytest.raises(ValueError):
+        validate_peak_lockout_settings({"max_lockout_mins": 600})
+    with pytest.raises(ValueError):
+        validate_peak_lockout_settings({"use_hp_eco_floor": "yes"})

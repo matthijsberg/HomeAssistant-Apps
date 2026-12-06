@@ -91,6 +91,40 @@ def test_live_guard_after_dhw_completes_engages_forced_off_if_cv_ok():
     assert res.trigger_replan is True
 
 
+def test_live_guard_uses_hp_eco_floor_for_start_and_min():
+    # Room at 20.0°C vs setpoint 20.5°C: without Eco floor (start 20.3°C), blocked;
+    # WITH Daikin Eco floor 19.0°C (start 19.3°C, min 19.0°C), allowed cleanly.
+    res_eco_ok = evaluate_live_lockout_guard(
+        "forced_off",
+        is_dhw_enabled=True,
+        dhw_heating_observed=False,
+        tank_temp_c=49.0,
+        room_temp_c=20.0,
+        room_setpoint_c=20.5,
+        eco_room_temp_c=19.0,
+        use_eco_floor=True,
+        currently_in_sg1=False,
+    )
+    assert res_eco_ok.deferred is False
+    assert res_eco_ok.effective_requested_mode == "forced_off"
+
+    # Drops below Eco floor (18.9°C < 19.0°C) -> releases SG1 immediately
+    res_eco_release = evaluate_live_lockout_guard(
+        "forced_off",
+        is_dhw_enabled=True,
+        dhw_heating_observed=False,
+        tank_temp_c=49.0,
+        room_temp_c=18.9,
+        room_setpoint_c=20.5,
+        eco_room_temp_c=19.0,
+        use_eco_floor=True,
+        currently_in_sg1=True,
+    )
+    assert res_eco_release.deferred is True
+    assert res_eco_release.guard_type == "cv_comfort_min"
+    assert res_eco_release.effective_requested_mode == "normal"
+
+
 def test_live_guard_after_dhw_completes_blocks_forced_off_if_cv_too_cold():
     res = evaluate_live_lockout_guard(
         "forced_off",

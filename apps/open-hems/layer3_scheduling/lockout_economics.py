@@ -54,26 +54,69 @@ from models.physics import (
 # Simple, easily-adjustable threshold configuration
 # ---------------------------------------------------------------------------
 DEFAULT_MIN_LOCKOUT_SAVING_PCT: float = 10.0   # Stop (forced_off) only when net saving > 10%
+DEFAULT_STANDARD_MAX_LOCKOUT_MINS: float = 150.0  # Standard 2.5h winter cap when tight (-0.5°C) comfort margin applies
+DEFAULT_MAX_LOCKOUT_MINS: float = 300.0        # Dynamic comfort-driven ceiling with HP Eco floor (5h safety cap)
+DEFAULT_USE_HP_ECO_FLOOR: bool = True          # Use heat pump Eco preset temp (clamped safely) as lockout floor
 IN_FLIGHT_HYSTERESIS_PCT: float = 2.0          # Anti-chatter hysteresis once already in forced_off
 RECOVERY_WINDOW_HOURS: float = 4.0             # Post-peak recovery window (~floor R*C time constant)
 REBOUND_TAU_HOURS: float = 1.0                 # Sharper post-peak rebound weighting (heaviest in first 1.0-1.5h)
 MIN_ACTIVE_CV_KWH_FOR_AB: float = 0.08         # Below this peak CV kWh, fallback to pure price spread (DHW guard)
 COLD_START_DEFROST_TEMP_C: float = 2.0         # Legacy reference constant (smooth ramp 4.0 -> 1.0 °C in Layer 0)
-CV_LOCKOUT_START_MARGIN_C: float = 0.2         # Room must be >= target - 0.2°C before starting a new hard lockout
-CV_LOCKOUT_MIN_COMFORT_MARGIN_C: float = 0.5   # Projected room temp during lockout must stay >= target - 0.5°C
+CV_LOCKOUT_START_MARGIN_C: float = 0.2         # Room must be >= target - 0.2°C before starting a new hard lockout (without Eco)
+CV_LOCKOUT_MIN_COMFORT_MARGIN_C: float = 0.5   # Projected room temp during lockout must stay >= target - 0.5°C (without Eco)
+CV_LOCKOUT_MAX_ECO_DROP_C: float = 2.5         # Safety bound: Eco floor never drops more than 2.5°C below target setpoint
+CV_LOCKOUT_ECO_START_HEADROOM_C: float = 0.3   # Minimum thermal headroom above Eco floor required before starting SG1
 DHW_LOCKOUT_COMFORT_MIN_C: float = 42.0        # Minimum DHW tank temp before allowing hard lockout
 RECOVERY_HEADROOM_MAX_LOAD_RATIO: float = 0.85 # Block lockout if post-peak baseline heat loss >= 85% of net HP capacity
 
-# key: (default, lower_bound, upper_bound)
+# key: (default, lower_bound, upper_bound) for numeric settings
 PEAK_LOCKOUT_SETTINGS_SPEC: Dict[str, Tuple[float, float, float]] = {
     "min_saving_pct": (DEFAULT_MIN_LOCKOUT_SAVING_PCT, 0.0, 50.0),
+    "max_lockout_mins": (DEFAULT_MAX_LOCKOUT_MINS, 60.0, 360.0),
+}
+PEAK_LOCKOUT_BOOL_DEFAULTS: Dict[str, bool] = {
+    "use_hp_eco_floor": DEFAULT_USE_HP_ECO_FLOOR,
 }
 
 
-def effective_peak_lockout_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, float]:
+def resolve_cv_lockout_floors(
+    target_room_c: float,
+    eco_room_temp_c: Optional[float] = None,
+    use_eco_floor: bool = DEFAULT_USE_HP_ECO_FLOOR,
+    start_margin_c: float = CV_LOCKOUT_START_MARGIN_C,
+    min_margin_c: float = CV_LOCKOUT_MIN_COMFORT_MARGIN_C,
+) -> Tuple[float, float, str]:
+    """
+    Single Source of Truth for Layer 3 & Layer 4 CV lockout room-temperature floors.
+    Returns `(start_floor_c, min_floor_c, source)`:
+      - When `use_eco_floor` is enabled and a valid heat-pump Eco preset temperature
+        is provided, uses `eco_room_temp_c` clamped safely to
+        `[target - 2.5°C, target - min_margin_c]` as the minimum floor and requires
+        at least `0.3°C` headroom above it to start a new lockout.
+      - Otherwise falls back to `(target - start_margin_c, target - min_margin_c)`.
+    """
+    sp = float(target_room_c)
+    default_start = round(sp - float(start_margin_c), 2)
+    default_min = round(sp - float(min_margin_c), 2)
+
+    if use_eco_floor and eco_room_temp_c is not None:
+        try:
+            eco_val = float(eco_room_temp_c)
+        except (TypeError, ValueError):
+            eco_val = float("nan")
+        if not math.isnan(eco_val) and not math.isinf(eco_val) and eco_val < default_min - 1e-6:
+            safe_lo = round(sp - CV_LOCKOUT_MAX_ECO_DROP_C, 2)
+            min_floor = round(max(safe_lo, min(default_min, eco_val)), 2)
+            start_floor = round(min(default_start, min_floor + CV_LOCKOUT_ECO_START_HEADROOM_C), 2)
+            return start_floor, min_floor, "hp_eco_preset"
+
+    return default_start, default_min, "setpoint_margin"
+
+
+def effective_peak_lockout_settings(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Reads cfg['peak_lockout'] with defaults and safe clamping."""
     raw = (cfg or {}).get("peak_lockout", {}) or {}
-    out: Dict[str, float] = {}
+    out: Dict[str, Any] = {}
     for key, (default, lo, hi) in PEAK_LOCKOUT_SETTINGS_SPEC.items():
         val = raw.get(key, default)
         try:
@@ -83,15 +126,23 @@ def effective_peak_lockout_settings(cfg: Optional[Dict[str, Any]] = None) -> Dic
         except (TypeError, ValueError):
             fval = default
         out[key] = round(max(lo, min(hi, fval)), 2)
+    for bkey, bdef in PEAK_LOCKOUT_BOOL_DEFAULTS.items():
+        bval = raw.get(bkey, bdef)
+        out[bkey] = bool(bval) if isinstance(bval, bool) else bdef
     return out
 
 
-def validate_peak_lockout_settings(update: Any) -> Dict[str, float]:
+def validate_peak_lockout_settings(update: Any) -> Dict[str, Any]:
     """Strict validator for POST /api/settings {'peak_lockout': {...}}."""
     if not isinstance(update, dict):
         raise ValueError("peak_lockout must be an object")
-    clean: Dict[str, float] = {}
+    clean: Dict[str, Any] = {}
     for key, raw_val in update.items():
+        if key in PEAK_LOCKOUT_BOOL_DEFAULTS:
+            if not isinstance(raw_val, bool):
+                raise ValueError(f"{key} must be a boolean")
+            clean[key] = raw_val
+            continue
         if key not in PEAK_LOCKOUT_SETTINGS_SPEC:
             raise ValueError(f"Unknown peak_lockout setting: {key}")
         _, lo, hi = PEAK_LOCKOUT_SETTINGS_SPEC[key]
@@ -137,6 +188,9 @@ class LockoutEconomicsResult:
     min_room_temp_lockout_c: Optional[float] = None
     recovery_load_ratio: Optional[float] = None
     cold_start_defrost_kwh: float = 0.0
+    min_comfort_floor_c: Optional[float] = None
+    start_comfort_floor_c: Optional[float] = None
+    comfort_floor_source: str = "setpoint_margin"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -165,6 +219,9 @@ class LockoutEconomicsResult:
             "blocked_by": self.blocked_by,
             "room_temp_at_start_c": round(self.room_temp_at_start_c, 2) if self.room_temp_at_start_c is not None else None,
             "min_room_temp_lockout_c": round(self.min_room_temp_lockout_c, 2) if self.min_room_temp_lockout_c is not None else None,
+            "min_comfort_floor_c": round(self.min_comfort_floor_c, 2) if self.min_comfort_floor_c is not None else None,
+            "start_comfort_floor_c": round(self.start_comfort_floor_c, 2) if self.start_comfort_floor_c is not None else None,
+            "comfort_floor_source": self.comfort_floor_source,
             "recovery_load_ratio": round(self.recovery_load_ratio, 3) if self.recovery_load_ratio is not None else None,
             "reason": self.reason,
         }
@@ -224,6 +281,8 @@ def evaluate_peak_lockout_economics(
     current_room_temp_c: Optional[float] = None,
     current_floor_temp_c: Optional[float] = None,
     target_room_temp_c: Optional[float] = None,
+    eco_room_temp_c: Optional[float] = None,
+    use_eco_floor: bool = DEFAULT_USE_HP_ECO_FLOOR,
     is_heating_enabled: bool = True,
     step_hours: float = 0.25,
     temp_power_model: Optional[TempPowerModel] = None,
@@ -232,6 +291,7 @@ def evaluate_peak_lockout_economics(
     min_saving_pct: float = DEFAULT_MIN_LOCKOUT_SAVING_PCT,
     is_in_flight_continuation: bool = False,
     dhw_slots: Optional[Set[int]] = None,
+    _precomputed: Optional[Dict[str, Any]] = None,
 ) -> LockoutEconomicsResult:
     """
     Evaluates whether stopping the heat pump (forced_off / SG1) for [hard_start_idx .. hard_end_idx]
@@ -278,17 +338,21 @@ def evaluate_peak_lockout_economics(
     mean_outdoor = sum(float(t) for t in outdoor_temps_c) / n_slots
     is_heating_season = (mean_outdoor < SpaceHeatingPolicy.SUMMER_LOCKOUT_OUTDOOR_C) and bool(is_heating_enabled)
 
-    # Pre-compute building gains and UA per slot
-    ua_slots: List[float] = []
-    gains_kw: List[float] = []
-    for i in range(n_slots):
-        v_wind = float(wind_speeds_ms[i]) if (wind_speeds_ms and i < len(wind_speeds_ms)) else 0.0
-        ua_slots.append(params["ua_kw_per_k"] + params["c_wind_kw_per_k_ms"] * max(0.0, v_wind - 2.0))
-        if solar_radiation_w_m2 is not None and i < len(solar_radiation_w_m2):
-            ghi_kw_m2 = max(0.0, float(solar_radiation_w_m2[i])) / 1000.0
-        else:
-            ghi_kw_m2 = max(0.0, float(solar_kw[i])) / SpaceHeatingPolicy.PV_KW_PER_KW_M2_GHI
-        gains_kw.append(SpaceHeatingPolicy.INTERNAL_GAINS_KW + SpaceHeatingPolicy.SOLAR_APERTURE_M2 * ghi_kw_m2)
+    # Pre-compute building gains and UA per slot (reuse when called in window optimizer)
+    if _precomputed is not None:
+        ua_slots = _precomputed["ua_slots"]
+        gains_kw = _precomputed["gains_kw"]
+    else:
+        ua_slots = []
+        gains_kw = []
+        for i in range(n_slots):
+            v_wind = float(wind_speeds_ms[i]) if (wind_speeds_ms and i < len(wind_speeds_ms)) else 0.0
+            ua_slots.append(params["ua_kw_per_k"] + params["c_wind_kw_per_k_ms"] * max(0.0, v_wind - 2.0))
+            if solar_radiation_w_m2 is not None and i < len(solar_radiation_w_m2):
+                ghi_kw_m2 = max(0.0, float(solar_radiation_w_m2[i])) / 1000.0
+            else:
+                ghi_kw_m2 = max(0.0, float(solar_kw[i])) / SpaceHeatingPolicy.PV_KW_PER_KW_M2_GHI
+            gains_kw.append(SpaceHeatingPolicy.INTERNAL_GAINS_KW + SpaceHeatingPolicy.SOLAR_APERTURE_M2 * ghi_kw_m2)
 
     target_room = round(float(target_room_temp_c), 1) if target_room_temp_c is not None else SpaceHeatingPolicy.TARGET_ROOM_TEMP_C
     t_r0 = float(current_room_temp_c) if current_room_temp_c is not None else target_room
@@ -304,13 +368,17 @@ def evaluate_peak_lockout_economics(
 
     if is_heating_season:
         # 1. Roll forward identically from slot 0 to h0 (using temp-aware HP thermal capacity)
-        t_r_h0, t_f_h0 = t_r0, t_f0
-        for idx in range(0, h0):
-            t_out_i = float(outdoor_temps_c[idx])
-            t_r_h0, t_f_h0, _ = SpaceHeatingPolicy._simulate_slot(
-                t_r_h0, t_f_h0, (idx not in dhw_set), target_room,
-                gains_kw[idx], t_out_i, ua_slots[idx], step_hours, _slot_heat_limits(t_out_i),
-            )
+        if _precomputed is not None and "roll_tr" in _precomputed and h0 < len(_precomputed["roll_tr"]):
+            t_r_h0 = _precomputed["roll_tr"][h0]
+            t_f_h0 = _precomputed["roll_tf"][h0]
+        else:
+            t_r_h0, t_f_h0 = t_r0, t_f0
+            for idx in range(0, h0):
+                t_out_i = float(outdoor_temps_c[idx])
+                t_r_h0, t_f_h0, _ = SpaceHeatingPolicy._simulate_slot(
+                    t_r_h0, t_f_h0, (idx not in dhw_set), target_room,
+                    gains_kw[idx], t_out_i, ua_slots[idx], step_hours, _slot_heat_limits(t_out_i),
+                )
 
         # 2. Simulate peak window [h0..h1] for BOTH branches to obtain:
         #    - Exact thermal energy Q_peak_th delivered by Scenario B (run-through)
@@ -473,11 +541,15 @@ def evaluate_peak_lockout_economics(
             saving_pct = (saving_eur / total_cost_b) * 100.0
 
             # 5. Hard CV comfort & recovery headroom gates BEFORE financial threshold
-            start_floor_c = round(target_room - CV_LOCKOUT_START_MARGIN_C, 2)
-            min_comfort_c = round(target_room - CV_LOCKOUT_MIN_COMFORT_MARGIN_C, 2)
+            start_floor_c, min_comfort_c, floor_src = resolve_cv_lockout_floors(
+                target_room_c=target_room,
+                eco_room_temp_c=eco_room_temp_c,
+                use_eco_floor=use_eco_floor,
+            )
             cv_start_blocked = (not is_in_flight_continuation) and (room_temp_at_start < start_floor_c - 1e-6)
             cv_min_blocked = min_room_temp_lockout < min_comfort_c - 1e-6
             headroom_blocked = recovery_load_ratio >= RECOVERY_HEADROOM_MAX_LOAD_RATIO
+            floor_lbl = f"Eco-grens {min_comfort_c:.1f}°C" if floor_src == "hp_eco_preset" else f"comfortgrens {min_comfort_c:.1f}°C"
 
             blocked_by: Optional[str] = None
             if cv_start_blocked:
@@ -485,14 +557,14 @@ def evaluate_peak_lockout_economics(
                 blocked_by = "cv_comfort_start"
                 reason = (
                     f"CV comfortpoort: kamer bij start spitsblok ({room_temp_at_start:.1f}°C) onder "
-                    f"startgrens ({start_floor_c:.1f}°C, setpoint {target_room:.1f}°C); doordraaien."
+                    f"startgrens ({start_floor_c:.1f}°C, {floor_lbl}, setpoint {target_room:.1f}°C); doordraaien."
                 )
             elif cv_min_blocked:
                 should_lock = False
                 blocked_by = "cv_comfort_min"
                 reason = (
                     f"CV comfortpoort: kamer zakt tijdens spitsblok naar {min_room_temp_lockout:.1f}°C "
-                    f"(< comfortgrens {min_comfort_c:.1f}°C); doordraaien."
+                    f"(< {floor_lbl}); doordraaien."
                 )
             elif headroom_blocked:
                 should_lock = False
@@ -504,11 +576,12 @@ def evaluate_peak_lockout_economics(
                 )
             elif saving_pct > eff_thresh:
                 should_lock = True
+                eco_note = f", {floor_lbl}" if floor_src == "hp_eco_preset" else ""
                 reason = (
                     f"Spitsblok rendabel: {saving_pct:.1f}% netto besparing (> {eff_thresh:.1f}% drempel, "
                     f"€{saving_eur:.2f} op €{total_cost_b:.2f} spitslast; "
                     f"T_spits {avg_peak_temp:.1f}°C COP {avg_peak_cop:.2f} -> T_na {avg_post_temp:.1f}°C COP {avg_post_cop:.2f}, "
-                    f"opstartstraf €{startup_penalty_eur:.2f})."
+                    f"opstartstraf €{startup_penalty_eur:.2f}{eco_note})."
                 )
             else:
                 should_lock = False
@@ -548,6 +621,9 @@ def evaluate_peak_lockout_economics(
                 min_room_temp_lockout_c=min_room_temp_lockout,
                 recovery_load_ratio=recovery_load_ratio,
                 cold_start_defrost_kwh=cold_start_defrost_kwh,
+                min_comfort_floor_c=min_comfort_c,
+                start_comfort_floor_c=start_floor_c,
+                comfort_floor_source=floor_src,
             )
 
     # Fallback when CV is idle / summer (SG1 primarily prevents autonomous DHW in peak):
@@ -587,3 +663,183 @@ def evaluate_peak_lockout_economics(
         basis="price_spread_idle_cv",
         reason=reason,
     )
+
+
+def optimize_peak_lockout_window(
+    cand_start_idx: int,
+    cand_end_idx: int,
+    default_start_idx: int,
+    default_end_idx: int,
+    outdoor_temps_c: Sequence[float],
+    prices_eur: Sequence[float],
+    solar_kw: Sequence[float],
+    unallocated_kw: Sequence[float],
+    *,
+    max_lockout_slots: int = 20,
+    min_lockout_slots: int = 2,
+    wind_speeds_ms: Optional[Sequence[float]] = None,
+    solar_radiation_w_m2: Optional[Sequence[float]] = None,
+    current_room_temp_c: Optional[float] = None,
+    current_floor_temp_c: Optional[float] = None,
+    target_room_temp_c: Optional[float] = None,
+    eco_room_temp_c: Optional[float] = None,
+    use_eco_floor: bool = DEFAULT_USE_HP_ECO_FLOOR,
+    is_heating_enabled: bool = True,
+    step_hours: float = 0.25,
+    temp_power_model: Optional[TempPowerModel] = None,
+    tariff_provider: Optional[Any] = None,
+    act_params: Optional[Dict[str, Any]] = None,
+    min_saving_pct: float = DEFAULT_MIN_LOCKOUT_SAVING_PCT,
+    is_in_flight_continuation: bool = False,
+    dhw_slots: Optional[Set[int]] = None,
+    valid_slots: Optional[Set[int]] = None,
+) -> Tuple[int, int, LockoutEconomicsResult]:
+    """
+    Economic + Comfort-Driven Lockout Window Optimizer (Layer 3).
+
+    Searches contiguous sub-windows `[hs .. he]` inside `[cand_start_idx .. cand_end_idx]`
+    (bounded by `min_lockout_slots <= len <= max_lockout_slots` and optional `valid_slots`)
+    to maximize net euro saving (`saving_eur`) while satisfying ALL comfort, Eco-floor,
+    recovery-headroom, and percentage-saving gates.
+
+    Returns `(best_hs, best_he, best_econ)`:
+      - When at least one feasible window passes all gates (`should_lockout=True`),
+        returns the window maximizing `(saving_eur, saving_pct, avg_peak_price)`.
+      - When no sub-window is feasible, returns `(default_start_idx, default_end_idx, default_econ)`
+        so callers still receive a clear diagnostic explanation of why the peak was downgraded.
+    """
+    n_slots = len(outdoor_temps_c)
+    c_start = max(0, int(cand_start_idx))
+    c_end = min(n_slots - 1, int(cand_end_idx))
+    d_start = max(0, min(n_slots - 1, int(default_start_idx))) if n_slots > 0 else 0
+    d_end = max(d_start, min(n_slots - 1, int(default_end_idx))) if n_slots > 0 else -1
+
+    params = act_params if act_params is not None else SpaceHeatingPolicy.get_active_parameters()
+    tp_model = temp_power_model or TempPowerModel.from_dict(params.get("cv_temp_power_model"))
+
+    # Pre-compute UA, gains, and single forward roll from slot 0..c_end once for O(1) prefix lookup.
+    ua_slots: List[float] = []
+    gains_kw: List[float] = []
+    for i in range(n_slots):
+        v_wind = float(wind_speeds_ms[i]) if (wind_speeds_ms and i < len(wind_speeds_ms)) else 0.0
+        ua_slots.append(params["ua_kw_per_k"] + params["c_wind_kw_per_k_ms"] * max(0.0, v_wind - 2.0))
+        if solar_radiation_w_m2 is not None and i < len(solar_radiation_w_m2):
+            ghi_kw_m2 = max(0.0, float(solar_radiation_w_m2[i])) / 1000.0
+        else:
+            ghi_kw_m2 = max(0.0, float(solar_kw[i])) / SpaceHeatingPolicy.PV_KW_PER_KW_M2_GHI
+        gains_kw.append(SpaceHeatingPolicy.INTERNAL_GAINS_KW + SpaceHeatingPolicy.SOLAR_APERTURE_M2 * ghi_kw_m2)
+
+    mean_outdoor = (sum(float(t) for t in outdoor_temps_c) / n_slots) if n_slots > 0 else 10.0
+    is_heating_season = (mean_outdoor < SpaceHeatingPolicy.SUMMER_LOCKOUT_OUTDOOR_C) and bool(is_heating_enabled)
+    target_room = round(float(target_room_temp_c), 1) if target_room_temp_c is not None else SpaceHeatingPolicy.TARGET_ROOM_TEMP_C
+    t_r0 = float(current_room_temp_c) if current_room_temp_c is not None else target_room
+    t_f0 = float(current_floor_temp_c) if current_floor_temp_c is not None else (t_r0 + (1.5 if is_heating_season else -0.2))
+    dhw_set = set(dhw_slots or set())
+    emitter_kw_per_k = float(params.get("emitter_kw_per_k", SpaceHeatingPolicy.DAIKIN_EMITTER_KW_PER_K))
+    base_max_heat_kw = float(params.get("max_heat_kw", SpaceHeatingPolicy.DAIKIN_MAX_HEAT_KW))
+
+    roll_tr: List[float] = []
+    roll_tf: List[float] = []
+    if is_heating_season and n_slots > 0:
+        tr_cur, tf_cur = t_r0, t_f0
+        roll_limit = min(n_slots, max(c_end, d_start) + 1)
+        for idx in range(roll_limit):
+            roll_tr.append(tr_cur)
+            roll_tf.append(tf_cur)
+            t_out_i = float(outdoor_temps_c[idx])
+            emp_s = tp_model.predict(t_out_i, fallback_params=params)
+            cop_s = SpaceHeatingPolicy.calculate_cop(t_out_i)
+            limits = (emitter_kw_per_k, max(base_max_heat_kw, emp_s.surge_kw * cop_s))
+            tr_cur, tf_cur, _ = SpaceHeatingPolicy._simulate_slot(
+                tr_cur, tf_cur, (idx not in dhw_set), target_room,
+                gains_kw[idx], t_out_i, ua_slots[idx], step_hours, limits,
+            )
+
+    precomp: Dict[str, Any] = {
+        "ua_slots": ua_slots,
+        "gains_kw": gains_kw,
+        "roll_tr": roll_tr,
+        "roll_tf": roll_tf,
+    }
+
+    def _eval(hs: int, he: int) -> LockoutEconomicsResult:
+        return evaluate_peak_lockout_economics(
+            hard_start_idx=hs,
+            hard_end_idx=he,
+            outdoor_temps_c=outdoor_temps_c,
+            prices_eur=prices_eur,
+            solar_kw=solar_kw,
+            unallocated_kw=unallocated_kw,
+            wind_speeds_ms=wind_speeds_ms,
+            solar_radiation_w_m2=solar_radiation_w_m2,
+            current_room_temp_c=current_room_temp_c,
+            current_floor_temp_c=current_floor_temp_c,
+            target_room_temp_c=target_room_temp_c,
+            eco_room_temp_c=eco_room_temp_c,
+            use_eco_floor=use_eco_floor,
+            is_heating_enabled=is_heating_enabled,
+            step_hours=step_hours,
+            temp_power_model=tp_model,
+            tariff_provider=tariff_provider,
+            act_params=params,
+            min_saving_pct=min_saving_pct,
+            is_in_flight_continuation=(is_in_flight_continuation and hs == 0),
+            dhw_slots=dhw_set,
+            _precomputed=precomp,
+        )
+
+    max_len = max(1, int(max_lockout_slots))
+    min_len = max(1, min(max_len, int(min_lockout_slots)))
+
+    # Build contiguous valid spans within [c_start..c_end]
+    if valid_slots is not None:
+        allowed = [k for k in range(c_start, c_end + 1) if k in valid_slots]
+    else:
+        allowed = list(range(c_start, c_end + 1))
+
+    best_choice: Optional[Tuple[int, int, LockoutEconomicsResult, Tuple[float, float, float]]] = None
+
+    if allowed:
+        # Group allowed indices into contiguous runs
+        spans: List[Tuple[int, int]] = []
+        sp_s = allowed[0]
+        sp_p = allowed[0]
+        for k in allowed[1:]:
+            if k == sp_p + 1:
+                sp_p = k
+            else:
+                spans.append((sp_s, sp_p))
+                sp_s = k
+                sp_p = k
+        spans.append((sp_s, sp_p))
+
+        for sp_a, sp_b in spans:
+            if is_in_flight_continuation:
+                if sp_a != 0:
+                    continue
+                hs_candidates = [0]
+                eff_min_len = 1
+            else:
+                hs_candidates = list(range(sp_a, sp_b - min_len + 2))
+                eff_min_len = min_len
+
+            for hs in hs_candidates:
+                he_lo = hs + eff_min_len - 1
+                he_hi = min(sp_b, hs + max_len - 1)
+                for he in range(he_lo, he_hi + 1):
+                    res = _eval(hs, he)
+                    if res.should_lockout:
+                        avg_p = sum(float(prices_eur[k]) for k in range(hs, he + 1)) / (he - hs + 1)
+                        score = (round(res.saving_eur, 4), round(res.saving_pct, 2), round(avg_p, 4))
+                        if best_choice is None or score > best_choice[3]:
+                            best_choice = (hs, he, res, score)
+                    elif res.blocked_by == "cv_comfort_min":
+                        # Extending he further can only cool the room more; prune inner loop early
+                        break
+
+    if best_choice is not None:
+        return best_choice[0], best_choice[1], best_choice[2]
+
+    # No feasible window passed all gates -> return default crest diagnostics
+    default_econ = _eval(d_start, d_end)
+    return d_start, d_end, default_econ

@@ -5,6 +5,25 @@ All notable changes to the `Langfuse` Home Assistant Add-on will be documented i
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.94.0] - 2026-12-06
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Update Langfuse upstream web and worker to `v4.94.0` (includes `v4.89.0`–`v4.94.0` features: multi-query dashboard widgets & formulas, AI gateway model access policies, group budgets/guardrails & response guardrails, S3 bucket encryption, public sharing confirmation, SCIM groups, and tracing metadata columns)
+- ⬆️ Update SeaweedFS to `v4.56` (`chrislusf/seaweedfs:4.56`)
+
+## 🛡️ Security
+
+- 🛡️ Remediated CRITICAL/HIGH `cross-spawn` vulnerabilities (`CVE-2026-137197`, `CVE-2026-137198`, `CVE-2026-137199`) via upstream `langfuse-worker:4.94.0` (`cross-spawn@7.1.1`)
+- 🛡️ Includes upstream `v4.92.0` media script OCI link withholding (`#20709`), RBAC viewer/member hardening (`#19383`), and Debian Trixie OS security package refresh
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_f569cd81b9`, Verdict: CLEAN]
+- 🏷️ Synchronized `Dockerfile`, `build.yaml`, and `config.yaml` to `v4.94.0`
+
 ## [4.88.0] - 2026-11-29
 
 ## What’s changed

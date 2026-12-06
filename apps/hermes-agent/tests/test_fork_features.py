@@ -576,7 +576,7 @@ def test_webapp_ingress_html_bridge_rewrites_csp_and_seeds_session():
     import hashlib
     import re
 
-    token = "tok-webapp-secret-123"
+    token = "tok-webapp-1"
     csp = "default-src 'self'; script-src 'self' 'sha256-existing'; frame-ancestors 'none'"
     html = b"<!doctype html><html><head><title>Hermes</title></head><body>app</body></html>"
 

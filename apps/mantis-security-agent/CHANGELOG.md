@@ -2,6 +2,18 @@
 
 All notable changes to the Mantis Security Agent are documented in this file.
 
+## [1.1.9] - 2026-12-06
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Consolidated Dependabot PR #25 updates (verified via `uv pip compile` on Python 3.11 + full pytest suite): `uvicorn==0.55.0`, `httpx==0.29.0`, and `semgrep==1.188.0`
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_f569cd81b9`, Verdict: CLEAN]
+
 ## [1.1.8] - 2026-11-29
 
 ## What’s changed

@@ -45,7 +45,8 @@ The room thermostat buffer watchdog (`RoomThermostatBufferWatchdog`):
 When the Smart Grid mode (`input_select.warmtepomp_smart_grid_modus`, or physical relays S10S/S11S) changes in Home Assistant outside Open HEMS (`layer4_control/manual_override.py`):
 * Open HEMS detects any divergence between the live HA state and `hems_expected_option` stored in `/config/open_hems_dispatch_state.json`.
 * The overridden mode (`forced_off`, `advised_on`, `forced_on`, `max_on`, or `normal`) is suppressed for the **entire planned window** of that mode (for `forced_off`, the full macro peak cluster so no replacement block is scheduled later in the same peak wave).
-* Active suppressions are persisted across restarts and enforced in both Layer 3 (`CentralPlanner` downgrades suppressed slots immediately) and Layer 4 (actuator honors user holds and never re-triggers suppressed modes; in-flight DHW/SG3 holds are cleared upon override).
+* Active suppressions are persisted across restarts and enforced in both Layer 3 (`CentralPlanner`) and Layer 4 (actuator honors user holds and never re-triggers suppressed modes; in-flight DHW/SG3 holds are cleared upon override).
+* **Configured External Manual-Hold Entities:** Site configs may list HA boolean/switch entity IDs under `dhw_boiler.manual_hold_entities` or `manual_override.hold_entities` (keeping core 100% generic). Whenever any configured entity is `on`, Open HEMS yields Smart Grid actuation and DHW auto-release immediately — even if Smart Grid was already in `Geforceerd aan` from an in-flight scheduled DHW run — while continuing to emit the dispatch heartbeat. On hold release, Open HEMS adopts the live Smart Grid state without raising a false manual override.
 
 ### Invariant 3: Persisted Ownership State
 Actuator ownership flags and in-flight session metadata must survive container restarts and daemon reload cycles:

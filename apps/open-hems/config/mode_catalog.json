@@ -17,7 +17,7 @@
         "label": "Geadviseerd uit",
         "color_hex": "#F59E0B",
         "tailwind_text": "text-amber-400",
-        "css_pattern": "none",
+        "css_pattern": "repeating-linear-gradient(45deg, #F59E0B, #F59E0B 2px, #B45309 2px, #B45309 4px)",
         "badge_label": "Verhoogd Tarief ⚠️",
         "description": "Schouderpiek / verhoogd tarief: uitstel van grote verbruikers aanbevolen; CV op minimale modulatie."
       },

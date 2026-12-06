@@ -20,7 +20,7 @@ Concurrency & ownership contract:
 """
 
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Optional, Set
 from models.canonical import (
     StandardizedState,
@@ -36,9 +36,11 @@ from layer3_scheduling.peak_detection import (
     detect_dynamic_price_peaks
 )
 from layer3_scheduling.lockout_economics import (
+    DEFAULT_STANDARD_MAX_LOCKOUT_MINS,
     DHW_LOCKOUT_COMFORT_MIN_C,
     effective_peak_lockout_settings,
-    evaluate_peak_lockout_economics,
+    optimize_peak_lockout_window,
+    resolve_cv_lockout_floors,
 )
 from layer1_data_collection.sanitizer import CleanTelemetryFrame
 from layer3_scheduling.plan_store import get_plan_store, PlanStore
@@ -341,11 +343,26 @@ class CentralPlanner:
                 "unalloc": s.unallocated_kw
             })
 
-        # 1. Dynamic Spitsblokkades (Central Peak Detector with Winter Cap & Past Awareness)
+        # 1. Dynamic Spitsblokkades (Central Peak Detector with Dynamic Comfort Ceiling & Past Awareness)
+        pk_cfg = effective_peak_lockout_settings(cfg)
+        use_hp_eco_floor = bool(pk_cfg["use_hp_eco_floor"])
+        _, _, floor_src_plan = resolve_cv_lockout_floors(
+            target_room_c=frame.target_room_temp,
+            eco_room_temp_c=frame.eco_room_temp,
+            use_eco_floor=use_hp_eco_floor,
+        )
+        cfg_max_lockout_mins = int(round(float(pk_cfg["max_lockout_mins"])))
+        # Without an active heat-pump Eco comfort floor (tight target - 0.5°C margin),
+        # keep the 150-minute (2.5h) winter comfort cap unless explicitly configured lower/higher.
+        has_explicit_max = "max_lockout_mins" in ((cfg.get("peak_lockout") or {}) if isinstance(cfg, dict) else {})
+        if floor_src_plan == "hp_eco_preset" or has_explicit_max:
+            max_lockout_mins = cfg_max_lockout_mins
+        else:
+            max_lockout_mins = min(cfg_max_lockout_mins, int(DEFAULT_STANDARD_MAX_LOCKOUT_MINS))
         dynamic_peaks, slot_lockout_map = detect_dynamic_price_peaks(
             timeline_items=timeline_items,
             step_mins=step_mins,
-            max_lockout_mins=150,  # Hard 2.5 hour winter comfort cap
+            max_lockout_mins=max_lockout_mins,
             past_continuous_lockout_mins=past_continuous_lockout_mins,
             mins_since_last_lockout=mins_since_last_lockout
         )
@@ -359,7 +376,7 @@ class CentralPlanner:
         min_saving_pct = (
             float(min_lockout_saving_pct)
             if min_lockout_saving_pct is not None
-            else effective_peak_lockout_settings(cfg)["min_saving_pct"]
+            else float(pk_cfg["min_saving_pct"])
         )
         tp_model = TempPowerModel.from_dict((model_parameters or {}).get("cv_temp_power_model"))
         outdoor_series = [float(s.outdoor_temp_c) for s in slots]
@@ -391,6 +408,18 @@ class CentralPlanner:
                     1,
                     min(8, math.ceil((dhw_comp_target - float(current_dhw_temp)) / deg_per_slot)),
                 )
+
+        dwell_slots = max(1, int(round(120.0 / max(1, step_mins))))
+        last_accepted_hard_end_slot = -999
+        if past_continuous_lockout_mins > 0:
+            last_accepted_hard_end_slot = -1
+        elif 0 < mins_since_last_lockout < 120:
+            last_accepted_hard_end_slot = -int(mins_since_last_lockout / max(1, step_mins))
+
+        verified_epex_slots: Set[int] = {
+            idx for idx in range(n_slots)
+            if getattr(slots[idx], "price_quality", Quality.GOOD) != Quality.FORECAST
+        }
 
         for peak_obj in dynamic_peaks:
             if not peak_obj.get("is_hard_lockout"):
@@ -426,17 +455,21 @@ class CentralPlanner:
             # (a2) Rule 2 — Finish active/comfort DHW run first, THEN check CV comfort and
             #      engage forced_off for the remaining peak window if comfort & economics allow.
             peak_dhw_slots: Set[int] = set()
-            if dhw_completion_slots > 0 and hs < dhw_completion_slots:
-                trim_end = min(he, dhw_completion_slots - 1)
-                for k in range(hs, trim_end + 1):
+            min_remaining_slots = max(1, int(round(30.0 / max(1, step_mins))))
+            cand_s = int(peak_obj.get("cand_start_idx", hs))
+            cand_e = int(peak_obj.get("cand_end_idx", he))
+            if cand_s < 0 or cand_e < cand_s:
+                cand_s, cand_e = hs, he
+            if dhw_completion_slots > 0 and min(hs, cand_s) < dhw_completion_slots:
+                trim_end = min(max(he, cand_e), dhw_completion_slots - 1)
+                for k in range(min(hs, cand_s), trim_end + 1):
                     if k in slot_lockout_map:
                         slot_lockout_map[k]["is_hard_lockout"] = False
                         slot_lockout_map[k]["severity"] = "SOFT_ADVICE"
                         slot_lockout_map[k]["severity_label"] = "DHW-run afmaken vóór spitsblok"
                         slot_lockout_map[k]["dhw_deferred_lockout"] = True
                 hs_after_dhw = dhw_completion_slots
-                min_remaining_slots = max(1, int(round(30.0 / max(1, step_mins))))
-                if hs_after_dhw > he or (he - hs_after_dhw + 1) < min_remaining_slots:
+                if hs_after_dhw > cand_e or (cand_e - hs_after_dhw + 1) < min_remaining_slots:
                     peak_obj["is_hard_lockout"] = False
                     peak_obj["severity"] = "SOFT_ADVICE"
                     peak_obj["severity_label"] = "DHW-run afmaken (geen resterend spitsblok)"
@@ -452,33 +485,72 @@ class CentralPlanner:
                             slot_lockout_map[k]["severity"] = "SOFT_ADVICE"
                             slot_lockout_map[k]["severity_label"] = peak_obj["severity_label"]
                     continue
-                hs = hs_after_dhw
-                peak_dhw_slots = set(range(0, hs))
-                peak_obj["hard_start_idx"] = hs
-                peak_obj["hard_start_time"] = slots[hs].label if hs < n_slots else peak_obj.get("hard_start_time")
-                peak_obj["hard_duration_mins"] = (he - hs + 1) * step_mins
+                hs = max(hs, hs_after_dhw)
+                cand_s = max(cand_s, hs_after_dhw)
+                peak_dhw_slots = set(range(0, hs_after_dhw))
                 peak_obj["dhw_deferred_slots"] = dhw_completion_slots
 
-            # (b) Solid dynamic A/B cost comparison + CV comfort gate + recovery headroom check
-            econ = evaluate_peak_lockout_economics(
-                hard_start_idx=hs,
-                hard_end_idx=he,
+            # Respect 120-minute dwell time after any previously accepted hard lockout
+            is_in_flight = (hs == 0 and cand_s == 0 and past_continuous_lockout_mins > 0)
+            if not is_in_flight and last_accepted_hard_end_slot >= 0:
+                min_dwell_start = last_accepted_hard_end_slot + dwell_slots
+                cand_s = max(cand_s, min_dwell_start)
+                hs = max(hs, min_dwell_start)
+                if cand_s > cand_e or (cand_e - cand_s + 1) < min_remaining_slots:
+                    peak_obj["is_hard_lockout"] = False
+                    peak_obj["severity"] = "SOFT_ADVICE"
+                    peak_obj["severity_label"] = "Hersteltijd tussen spitsblokken (doorlopen)"
+                    peak_obj["hard_start_idx"] = -1
+                    peak_obj["hard_end_idx"] = -1
+                    peak_obj["hard_start_time"] = None
+                    peak_obj["hard_end_time"] = None
+                    peak_obj["hard_duration_mins"] = 0
+                    for k in range(s_i, min(n_slots, e_i + 1)):
+                        if k in slot_lockout_map:
+                            slot_lockout_map[k]["is_hard_lockout"] = False
+                            slot_lockout_map[k]["severity"] = "SOFT_ADVICE"
+                            slot_lockout_map[k]["severity_label"] = peak_obj["severity_label"]
+                    continue
+
+            eff_max_mins = (
+                max(0, max_lockout_mins - past_continuous_lockout_mins)
+                if is_in_flight
+                else max_lockout_mins
+            )
+            eff_max_slots = max(
+                1,
+                ((eff_max_mins + step_mins - 1) // step_mins)
+                if is_in_flight
+                else (eff_max_mins // max(1, step_mins)),
+            )
+
+            # (b) Economic + Comfort-Driven Lockout Window Optimization (A/B + Eco floor + headroom)
+            opt_hs, opt_he, econ = optimize_peak_lockout_window(
+                cand_start_idx=cand_s,
+                cand_end_idx=cand_e,
+                default_start_idx=hs,
+                default_end_idx=min(he, cand_e),
                 outdoor_temps_c=outdoor_series,
                 prices_eur=price_series,
                 solar_kw=solar_series,
                 unallocated_kw=unalloc_series,
+                max_lockout_slots=eff_max_slots,
+                min_lockout_slots=min_remaining_slots,
                 wind_speeds_ms=frame.wind_speeds,
                 solar_radiation_w_m2=solar_rad_series,
                 current_room_temp_c=frame.current_room_temp,
                 current_floor_temp_c=frame.current_floor_temp,
                 target_room_temp_c=frame.target_room_temp,
+                eco_room_temp_c=frame.eco_room_temp,
+                use_eco_floor=use_hp_eco_floor,
                 is_heating_enabled=frame.is_space_heating_enabled,
                 step_hours=step_hours,
                 temp_power_model=tp_model,
                 tariff_provider=tp,
                 min_saving_pct=min_saving_pct,
-                is_in_flight_continuation=(hs == 0 and past_continuous_lockout_mins > 0),
+                is_in_flight_continuation=is_in_flight,
                 dhw_slots=peak_dhw_slots,
+                valid_slots=verified_epex_slots,
             )
             peak_obj["economics"] = econ.to_dict()
             peak_obj["expected_saving_eur"] = round(econ.saving_eur, 4)
@@ -508,9 +580,38 @@ class CentralPlanner:
                         slot_lockout_map[k]["severity_label"] = peak_obj["severity_label"]
                         slot_lockout_map[k]["economics"] = peak_obj["economics"]
             else:
+                # Commit optimized hard crest window and keep macro peak envelope + slot_lockout_map in lockstep
+                peak_obj["hard_start_idx"] = opt_hs
+                peak_obj["hard_end_idx"] = opt_he
+                peak_obj["hard_start_time"] = slots[opt_hs].dt.strftime("%H:%M") if opt_hs < n_slots else peak_obj.get("hard_start_time")
+                peak_obj["hard_end_time"] = (
+                    (slots[opt_he].dt + timedelta(minutes=step_mins)).strftime("%H:%M")
+                    if opt_he < n_slots else peak_obj.get("hard_end_time")
+                )
+                peak_obj["hard_duration_mins"] = (opt_he - opt_hs + 1) * step_mins
+                if opt_he > e_i:
+                    e_i = opt_he
+                    peak_obj["end_idx"] = e_i
+                    peak_obj["end_time"] = (slots[e_i].dt + timedelta(minutes=step_mins)).strftime("%H:%M")
+                    peak_obj["slots_count"] = e_i - s_i + 1
+                    peak_obj["duration_mins"] = peak_obj["slots_count"] * step_mins
+                last_accepted_hard_end_slot = opt_he
                 for k in range(s_i, min(n_slots, e_i + 1)):
-                    if k in slot_lockout_map:
-                        slot_lockout_map[k]["economics"] = peak_obj["economics"]
+                    is_h = (opt_hs <= k <= opt_he)
+                    if k not in slot_lockout_map:
+                        slot_lockout_map[k] = dict(peak_obj)
+                        slot_lockout_map[k]["peak_obj"] = peak_obj
+                    slot_lockout_map[k]["is_hard_lockout"] = is_h
+                    slot_lockout_map[k]["severity"] = "HARD_LOCKOUT" if is_h else "SOFT_ADVICE"
+                    slot_lockout_map[k]["severity_label"] = (
+                        "Harde Spitsblokkade 🔒" if is_h else "Economisch Blokadvies ⚠️"
+                    )
+                    slot_lockout_map[k]["hard_start_idx"] = opt_hs
+                    slot_lockout_map[k]["hard_end_idx"] = opt_he
+                    slot_lockout_map[k]["hard_start_time"] = peak_obj["hard_start_time"]
+                    slot_lockout_map[k]["hard_end_time"] = peak_obj["hard_end_time"]
+                    slot_lockout_map[k]["hard_duration_mins"] = peak_obj["hard_duration_mins"]
+                    slot_lockout_map[k]["economics"] = peak_obj["economics"]
 
         # Single per-slot truth for every consumer (DP, baseline, space heating, battery, dispatch)
         # Invariant: hard lockouts are strictly restricted to verified EPEX Day-Ahead slots.

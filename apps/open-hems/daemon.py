@@ -2,7 +2,7 @@
 """
 Open HEMS Framework & Management Console
 ========================================
-Version: 0.111.0
+Version: 0.111.1
 Generic Energy Management Platform:
   - Multi-Vector Telemetry & Optimization Daemon
   - Domain Router Dispatch to api/routes_*.py
@@ -59,12 +59,17 @@ from layer4_control.room_thermostat_buffer import (
 from layer4_control.preflight.models import SubsystemLiveState
 from layer4_control.preflight.coordinator import PreflightCoordinator
 from layer4_control.dispatch_state import get_dispatch_state
-from layer4_control.manual_override import ManualOverrideManager
+from layer4_control.manual_override import (
+    ManualOverrideManager,
+    OPTION_TO_MODES,
+    extract_external_hold_entities,
+    read_live_ha_option,
+)
 from layer4_control.lockout_guard import evaluate_live_lockout_guard
 from layer4_control.dhw_run_supervisor import DhwRunSupervisor, DHW_FORCE_MODES, normalize_mode
 from layer4_control.dispatch_guard import resolve_current_slot, count_run_minutes_from
 from integrations.daikin_altherma.reader import read_dhw_activity, read_room_climate
-from integrations.homeassistant.client import push_ha_state, CV_FORCED_OFF_KEY
+from integrations.homeassistant.client import push_ha_state, CV_FORCED_OFF_KEY, check_dispatch_entities_ready
 
 GLOBAL_ROOM_BUFFER_CTRL = get_room_thermostat_buffer_controller()
 def _build_dhw_supervisor() -> DhwRunSupervisor:
@@ -554,10 +559,35 @@ class HemsBackgroundCollector(threading.Thread):
             except Exception as e_plan:
                 print(f"[Open HEMS Dispatcher] Planning failed: {e_plan}", flush=True)
 
+            dispatch_st = get_dispatch_state()
+            override_mgr = ManualOverrideManager(dispatch_st)
+
             states_map = get_ha_states_map()
             if not states_map:
-                print("[Open HEMS Dispatcher] Home Assistant onbereikbaar: geen actuatie mogelijk deze tick", flush=True)
+                self._ha_not_ready_since = getattr(self, "_ha_not_ready_since", None) or now_utc
+                override_mgr.mark_ha_restart_grace(now_utc)
+                print("[Open HEMS Dispatcher] Home Assistant onbereikbaar of nog aan het opstarten: geen actuatie mogelijk deze tick (re-sync grace gewapend)", flush=True)
                 return
+
+            entities_ready, missing_entities = check_dispatch_entities_ready(states_map)
+            if not entities_ready:
+                self._ha_not_ready_since = getattr(self, "_ha_not_ready_since", None) or now_utc
+                not_ready_mins = (now_utc - self._ha_not_ready_since).total_seconds() / 60.0
+                if not_ready_mins < 5.0:
+                    override_mgr.mark_ha_restart_grace(now_utc)
+                    print(
+                        f"[Open HEMS Dispatcher] Home Assistant status onvolledig tijdens opstart "
+                        f"({', '.join(missing_entities)}; {not_ready_mins:.1f} min): tick overgeslagen (re-sync grace gewapend)",
+                        flush=True,
+                    )
+                    return
+                print(
+                    f"[Open HEMS Dispatcher] Kritieke HA-entiteiten al {not_ready_mins:.1f} min ongeldig "
+                    f"({', '.join(missing_entities)}): val door naar veilige failsafe-supervisie",
+                    flush=True,
+                )
+            else:
+                self._ha_not_ready_since = None
 
             dhw = read_dhw_activity(states_map)
             t_live = dhw.tank_temp_c
@@ -566,10 +596,80 @@ class HemsBackgroundCollector(threading.Thread):
             # 1. Current slot (by timestamp) from a fresh plan, else fail-safe
             cur_slot, stale_reason = resolve_current_slot(plan, now_utc)
 
+            # 1a. External manual hold entities (e.g. HA manual DHW boost booleans configured in site config):
+            #     Yield full Smart Grid & DHW-release ownership while any configured hold entity is 'on',
+            #     even when Open HEMS already had SG4 active for an earlier scheduled 50 °C run.
+            live_cfg_hold = load_json(CONFIG_FILE) if CONFIG_FILE.exists() else {}
+            hold_entities = extract_external_hold_entities(live_cfg_hold)
+            ext_hold_active, ext_hold_entered, ext_hold_list = override_mgr.reconcile_external_hold(
+                states_map, hold_entities, now_utc
+            )
+            if ext_hold_active:
+                DHW_SUPERVISOR.store.clear_in_flight_run()
+                if dispatch_st.get("sg3_advised_on_started_at"):
+                    dispatch_st.set("sg3_advised_on_started_at", None)
+                live_opt = read_live_ha_option(states_map)
+                effective_mode = OPTION_TO_MODES.get(live_opt, ("forced_on",))[0] if live_opt else "forced_on"
+                hold_names = ", ".join(ext_hold_list)
+                hold_reason = (
+                    f"Externe handmatige hold actief ({hold_names}): "
+                    f"Open HEMS pauzeert Smart Grid-sturing en DHW-release."
+                )
+                if ext_hold_entered:
+                    print(f"[Open HEMS Dispatcher] {hold_reason}", flush=True)
+                    write_hems_annotation(
+                        event_type="manual_override",
+                        title="🖐️ Externe Handmatige Hold Actief",
+                        description=hold_reason,
+                        state_code=effective_mode,
+                        power_kw=round(wp_power_val / 1000.0, 2),
+                        target_temp_c=0.0,
+                        savings_eur=0.0,
+                    )
+                    DecisionAuditLogger.log_decision(
+                        domain="hardware",
+                        decision_type="external_manual_hold_active",
+                        chosen_mode=effective_mode,
+                        target_temp_c=None,
+                        inputs={
+                            "external_hold_entities": list(ext_hold_list),
+                            "live_ha_option": live_opt,
+                            "tank_temp_c": round(t_live, 1) if t_live is not None else None,
+                        },
+                        reason="Externe handmatige hold actief",
+                        explanation=hold_reason,
+                        category="ACTION",
+                    )
+                s10_on = states_map.get("switch.warmtepomp_smart_grid_1_s10s", {}).get("state") == "on"
+                s11_on = states_map.get("switch.warmtepomp_smart_grid_2_s11s", {}).get("state") == "on"
+                self.last_actuation = {
+                    "timestamp": datetime.now(AMS_TZ).isoformat(),
+                    "slot_time": cur_slot.time_label if cur_slot is not None else None,
+                    "failsafe_reason": stale_reason if cur_slot is None else None,
+                    "planned_mode": normalize_mode(cur_slot.mode_code) if cur_slot is not None else "normal",
+                    "requested_mode": effective_mode,
+                    "effective_mode": effective_mode,
+                    "dhw_run_action": "external_hold",
+                    "downgrade_reason": None,
+                    "manual_override_active": True,
+                    "manual_override_reason": hold_reason,
+                    "s10s": s10_on,
+                    "s11s": s11_on,
+                    "cv_master": (dhw.cv_master_on is True),
+                    "target_dhw_c": None,
+                    "success": True,
+                }
+                return
+
             # 1b. External HA override detection (runs BEFORE planning/supervision/actuation)
-            dispatch_st = get_dispatch_state()
-            override_mgr = ManualOverrideManager(dispatch_st)
             override_event = override_mgr.reconcile_external_state(states_map, plan, cur_slot, now_utc)
+            ha_resync_active = override_mgr.is_in_ha_restart_grace(now_utc)
+            if ha_resync_active:
+                print(
+                    "[Open HEMS Dispatcher] Post-HA-herstart re-sync actief: "
+                    "handmatige override-detectie gepauzeerd, relais + input_select worden actief gelijkgezet met het plan.",
+                    flush=True,
+                )
             if override_event is not None:
                 print(f"[Open HEMS Dispatcher] {override_event.reason}", flush=True)
                 if "advised_on" in override_event.suppressed_modes:
@@ -693,7 +793,10 @@ class HemsBackgroundCollector(threading.Thread):
 
             # 2b. Live Peak Lockout Guard (Rules 1 & 2):
             #     - Finish active/comfort DHW run BEFORE engaging forced_off (SG1)
-            #     - Once DHW completes (or is idle), verify live CV comfort gate before engaging/holding SG1
+            #     - Once DHW completes (or is idle), verify live CV comfort/Eco gate before engaging/holding SG1
+            from layer3_scheduling.lockout_economics import effective_peak_lockout_settings
+            live_cfg_lk = load_json(CONFIG_FILE) if CONFIG_FILE.exists() else {}
+            pk_lockout_cfg = effective_peak_lockout_settings(live_cfg_lk)
             prev_dhw_heating = bool(getattr(self, "_prev_dhw_heating_observed", False))
             guard = evaluate_live_lockout_guard(
                 requested_mode,
@@ -704,6 +807,8 @@ class HemsBackgroundCollector(threading.Thread):
                 dhw_setpoint_c=live_dhw_sp,
                 room_temp_c=room_clim.room_temp_c,
                 room_setpoint_c=room_clim.setpoint_c,
+                eco_room_temp_c=room_clim.eco_temp_c,
+                use_eco_floor=bool(pk_lockout_cfg["use_hp_eco_floor"]),
                 currently_in_sg1=(cur_lockout_mins > 0.0),
                 prev_dhw_heating_observed=prev_dhw_heating,
             )
@@ -726,6 +831,8 @@ class HemsBackgroundCollector(threading.Thread):
                         dhw_setpoint_c=live_dhw_sp,
                         room_temp_c=room_clim.room_temp_c,
                         room_setpoint_c=room_clim.setpoint_c,
+                        eco_room_temp_c=room_clim.eco_temp_c,
+                        use_eco_floor=bool(pk_lockout_cfg["use_hp_eco_floor"]),
                         currently_in_sg1=(cur_lockout_mins > 0.0),
                         prev_dhw_heating_observed=False,
                     )
@@ -944,16 +1051,27 @@ class HemsBackgroundCollector(threading.Thread):
                 states_map=states_map,
                 dispatch_state=get_dispatch_state(),
                 verify_cv_off=True,
+                force_resync=ha_resync_active,
             )
             res = actuator.execute_mode(
                 requested_mode=mode_to_execute,
                 current_cv_switch_state=(dhw.cv_master_on is True),
                 target_temp=target_t,
-                current_continuous_lockout_mins=cur_lockout_mins
+                current_continuous_lockout_mins=cur_lockout_mins,
+                max_continuous_lockout_mins=float(pk_lockout_cfg["max_lockout_mins"]),
             )
             effective_mode = res.effective_mode
 
             if not res.success:
+                # Safety net: if a Smart Grid input_select write already landed before a later P1P2 failure,
+                # still keep hems_expected_option in sync so the next tick never triggers a false manual override.
+                partial_writes = list(getattr(actuator, "ha_writes", []))
+                if (
+                    any(eid == "input_select.warmtepomp_smart_grid_modus" for eid, _ in partial_writes)
+                    and isinstance(res.effective_mode, str)
+                    and not is_user_hold
+                ):
+                    override_mgr.record_hems_dispatch(res.effective_mode, plan, cur_slot, now_utc)
                 log_technical_error(
                     domain="hardware",
                     event_type="actuation_failed",

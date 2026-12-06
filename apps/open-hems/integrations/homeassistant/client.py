@@ -25,6 +25,95 @@ _INTERNAL_HA_HOSTS = ("172.30.32.1", "homeassistant", "supervisor", "localhost",
 
 CV_FORCED_OFF_KEY = "cv_master_forced_off_by_hems"
 
+_SG_SELECT_ENTITY = "input_select.warmtepomp_smart_grid_modus"
+_SG_S10S_ENTITY = "switch.warmtepomp_smart_grid_1_s10s"
+_SG_S11S_ENTITY = "switch.warmtepomp_smart_grid_2_s11s"
+_CV_MASTER_ENTITY = "switch.hc_mode_altherma_on"
+_DHW_TANK_TEMP_ENTITY = "sensor.hc_dhw_temperature_r5t_dhw_tank"
+
+_OPTION_TO_RELAYS: Dict[str, Tuple[bool, bool]] = {
+    "Geforceerd uit": (False, True),
+    "Automatisch": (False, False),
+    "Geadviseerd aan": (True, False),
+    "Geforceerd aan": (True, True),
+}
+_INVALID_ENTITY_STATES = (None, "", "unknown", "unavailable", "none")
+
+
+def check_ha_core_running(
+    ha_url: str,
+    token: str,
+    ctx: Optional[ssl.SSLContext] = None,
+) -> Tuple[bool, Optional[str]]:
+    """
+    Checks Home Assistant Core lifecycle state via GET /api/config.
+    During a Home Assistant upgrade or restart, /api/states can already respond with
+    a partial entity list while Core state is still 'STARTING' or 'NOT_RUNNING'
+    (and MQTT/P1P2 integrations + sync automations are not yet loaded).
+    Returns (is_running, state_str).
+    """
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    try:
+        req = urllib.request.Request(f"{ha_url}/api/config", headers=headers)
+        with urllib.request.urlopen(req, timeout=2.5, context=ctx) as r:
+            cfg = json.loads(r.read().decode("utf-8"))
+            if isinstance(cfg, dict) and "state" in cfg:
+                state = str(cfg.get("state") or "").upper()
+                if state and state != "RUNNING":
+                    return False, state
+                return True, state or "RUNNING"
+            return True, "RUNNING"
+    except urllib.error.HTTPError as he:
+        # Non-standard or mock servers without /api/config should not block fetches
+        if he.code in (404, 405):
+            return True, None
+        return False, f"HTTP_{he.code}"
+    except Exception:
+        return False, None
+
+
+def check_dispatch_entities_ready(
+    states_map: Optional[Dict[str, Dict[str, Any]]],
+) -> Tuple[bool, List[str]]:
+    """
+    Verifies that a Home Assistant state snapshot contains valid states for critical
+    dispatch entities before running override detection, DHW supervision, or actuation.
+
+    Returns (is_ready, reasons_list).
+    """
+    if not states_map:
+        return False, ["ha_unreachable"]
+
+    missing: List[str] = []
+    has_sg_entities = any(
+        eid in states_map for eid in (_SG_SELECT_ENTITY, _SG_S10S_ENTITY, _SG_S11S_ENTITY)
+    )
+    full_snapshot = has_sg_entities or len(states_map) > 10
+
+    def _check_present_or_required(eid: str, validator, label: str) -> None:
+        if eid not in states_map:
+            if full_snapshot:
+                missing.append(f"{label}=missing")
+            return
+        raw = (states_map.get(eid) or {}).get("state")
+        if raw in _INVALID_ENTITY_STATES or not validator(raw):
+            missing.append(f"{label}={raw}")
+
+    def _valid_tank_temp(raw: Any) -> bool:
+        try:
+            val = float(raw)
+            return 10.0 <= val <= 95.0
+        except (TypeError, ValueError):
+            return False
+
+    _check_present_or_required(_SG_SELECT_ENTITY, lambda s: s in _OPTION_TO_RELAYS, "sg_select")
+    _check_present_or_required(_SG_S10S_ENTITY, lambda s: s in ("on", "off"), "s10s")
+    _check_present_or_required(_SG_S11S_ENTITY, lambda s: s in ("on", "off"), "s11s")
+    _check_present_or_required(_CV_MASTER_ENTITY, lambda s: s in ("on", "off"), "cv_master")
+    _check_present_or_required(_DHW_TANK_TEMP_ENTITY, _valid_tank_temp, "tank_temp")
+
+    return len(missing) == 0, missing
+
 
 def ha_ssl_context(url: Optional[str]) -> ssl.SSLContext:
     """TLS context for a Home Assistant URL: verification is only relaxed for internal hosts."""
@@ -104,6 +193,11 @@ def fetch_ha_entities() -> List[Dict[str, Any]]:
 
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     ctx = ha_ssl_context(ha_url)
+
+    is_running, ha_state = check_ha_core_running(ha_url, token, ctx)
+    if not is_running:
+        print(f"Warning: Home Assistant Core not RUNNING (state={ha_state}); skipping entity snapshot")
+        return []
 
     try:
         req = urllib.request.Request(f"{ha_url}/api/states", headers=headers)
@@ -193,6 +287,7 @@ def make_daikin_ha_actuator(
     states_map: Optional[Dict[str, Dict[str, Any]]] = None,
     dispatch_state: Optional[Any] = None,
     verify_cv_off: bool = False,
+    force_resync: bool = False,
 ) -> DaikinActuator:
     """
     Creates a configured DaikinActuator delegating select, switch and climate calls to Home Assistant Core.
@@ -201,23 +296,64 @@ def make_daikin_ha_actuator(
     dispatch_state: PersistentState used for CV-master ownership. Open HEMS only switches the CV
       master back ON if Open HEMS itself switched it OFF (hydraulic DHW interlock). A CV master the
       user switched off (summer, holiday) is never turned back on.
+    force_resync: when True (e.g. immediately after a Home Assistant restart/upgrade), bypasses
+      transition-only skipping and actively reconciles physical S10S/S11S relays if they disagree
+      with `input_select.warmtepomp_smart_grid_modus`.
     The returned actuator exposes `ha_writes`: the list of (entity_id, desired_state) written this tick.
     """
     states_map = dict(states_map) if states_map is not None else get_ha_states_map()
     writes: List[Tuple[str, str]] = []
 
+    def _sync_relays_if_mismatched(option_name: str) -> None:
+        """
+        Ensures physical S10S/S11S relays match `option_name` when `force_resync=True`
+        (guards against HA boot windows where input_select changed before HA's sync
+        automation was loaded, leaving physical relays stuck on an earlier SG mode).
+        """
+        desired_pair = _OPTION_TO_RELAYS.get(option_name)
+        if desired_pair is None:
+            return
+        for relay_eid, want_on in ((_SG_S10S_ENTITY, desired_pair[0]), (_SG_S11S_ENTITY, desired_pair[1])):
+            if relay_eid not in states_map:
+                continue
+            curr_raw = (states_map.get(relay_eid) or {}).get("state")
+            if curr_raw not in ("on", "off"):
+                continue
+            if (curr_raw == "on") == want_on:
+                continue
+            service = "turn_on" if want_on else "turn_off"
+            ok_r = call_ha_service("switch", service, {"entity_id": relay_eid})
+            if not ok_r:
+                raise RuntimeError(f"Home Assistant service call mislukt voor {relay_eid} -> {service}")
+            states_map[relay_eid] = {"state": "on" if want_on else "off"}
+            writes.append((relay_eid, "on" if want_on else "off"))
+
     def select_caller(option_name: str) -> bool:
-        eid = "input_select.warmtepomp_smart_grid_modus"
+        eid = _SG_SELECT_ENTITY
         curr_opt = states_map.get(eid, {}).get("state")
+
+        # Atomic pre-check when leaving SG4 while Open HEMS owns CV isolation:
+        # Never half-write input_select if step 2 (CV restore) cannot read switch.hc_mode_altherma_on.
+        forced_off_by_us = bool(dispatch_state.get(CV_FORCED_OFF_KEY, False)) if dispatch_state else False
+        if option_name != "Geforceerd aan" and forced_off_by_us:
+            cv_raw = states_map.get(_CV_MASTER_ENTITY, {}).get("state")
+            if cv_raw in _INVALID_ENTITY_STATES:
+                raise RuntimeError(
+                    f"{_CV_MASTER_ENTITY} is {cv_raw}; Smart Grid schakeling overgeslagen (voorkomt gedeeltelijke schakeling)"
+                )
 
         # Transition-only actuation & manual override protection:
         # Open HEMS sets the option once upon a mode transition. Once successfully commanded,
         # Open HEMS does not touch it again within the same mode window, respecting user overrides in HA.
+        # Exception: force_resync=True after a Home Assistant restart/upgrade actively re-aligns both
+        # input_select and physical S10S/S11S relays.
         last_dispatched = dispatch_state.get("last_dispatched_smart_grid_option") if dispatch_state else None
-        if last_dispatched == option_name:
+        if not force_resync and last_dispatched == option_name:
             return True
 
         if curr_opt == option_name:
+            if force_resync:
+                _sync_relays_if_mismatched(option_name)
             # Already in target state: record as dispatched without redundant service calls
             if dispatch_state:
                 dispatch_state.set("last_dispatched_smart_grid_option", option_name)
@@ -228,6 +364,8 @@ def make_daikin_ha_actuator(
             raise RuntimeError(f"Home Assistant service call mislukt voor {eid} -> {option_name}")
         states_map[eid] = {"state": option_name}
         writes.append((eid, option_name))
+        if force_resync:
+            _sync_relays_if_mismatched(option_name)
         if dispatch_state:
             dispatch_state.set("last_dispatched_smart_grid_option", option_name)
         return True

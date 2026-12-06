@@ -102,11 +102,6 @@ def test_historical_7d_partial_hour_modes_and_dynamic_costs():
         pushed[entity_id] = (state, attributes)
         return True
 
-    # Hour 1: 60 samples total; 20 min DHW @ 2400W (0.80 kWh), 40 min heating @ 1200W (0.80 kWh)
-    # House total = 2.0 kWh, P1 import = 1.0 kWh (50% direct solar -> grid_share = 0.5)
-    # Spot incl BTW = 0.25, EB = 0.11085, markup = 0.0121 -> all_in = 0.37295 EUR/kWh
-    # Gross: DHW = 0.80 * 0.37295 = 0.29836, CV = 0.80 * 0.37295 = 0.29836 -> total 0.59672 -> 0.60
-    # Net (50% grid): DHW = 0.14918 -> 0.15, CV = 0.14918 -> 0.15 -> total 0.29836 -> 0.30
     fake_influx = {
         "results": [
             {
@@ -161,13 +156,13 @@ def test_historical_7d_partial_hour_modes_and_dynamic_costs():
 
     assert pushed["sensor.openhems_dhw_7d_summary"][1]["electrical_kwh"] == 0.8
     assert pushed["sensor.openhems_dhw_7d_summary"][1]["measured_cop"] == 2.2
-    assert pushed["sensor.openhems_dhw_7d_summary"][0] == 1.8  # 0.8 * 2.2 = 1.76 -> 1.8
+    assert pushed["sensor.openhems_dhw_7d_summary"][0] == 1.8
     assert pushed["sensor.openhems_dhw_7d_summary"][1]["net_cost_eur"] == 0.15
     assert pushed["sensor.openhems_dhw_7d_summary"][1]["gross_cost_eur"] == 0.3
 
     assert pushed["sensor.openhems_cv_7d_summary"][1]["electrical_kwh"] == 0.8
     assert pushed["sensor.openhems_cv_7d_summary"][1]["measured_cop"] == "4.40"
-    assert pushed["sensor.openhems_cv_7d_summary"][0] == 3.5  # 0.8 * 4.4 = 3.52 -> 3.5
+    assert pushed["sensor.openhems_cv_7d_summary"][0] == 3.5
     assert pushed["sensor.openhems_cv_7d_summary"][1]["net_cost_eur"] == 0.15
 
     assert pushed["sensor.openhems_heatpump_cost_7d"][0] == 0.3
@@ -190,7 +185,7 @@ def test_historical_7d_missing_prices_never_fabricates_static_costs():
             {"series": []},
             {"series": [{"columns": ["time", "n_tot"], "values": [["2026-11-28T12:00:00Z", 60]]}]},
             {"series": [{"tags": {"mode": "heating"}, "columns": ["time", "s_pw"], "values": [["2026-11-28T12:00:00Z", 60 * 1000.0]]}]},
-            {"series": []},  # No spot prices
+            {"series": []},
         ]
     }
 
@@ -206,3 +201,14 @@ def test_historical_7d_missing_prices_never_fabricates_static_costs():
     assert pushed["sensor.openhems_heatpump_cost_7d"][1]["missing_price_hours"] == 1
     assert pushed["sensor.openhems_cv_7d_summary"][0] == "unknown"
     assert pushed["sensor.openhems_cv_7d_summary"][1]["estimated_cost_eur"] is None
+
+
+def test_load_calibrated_cops_supports_nested_openhems_schema():
+    """Verify _load_calibrated_cops reads dhw_cop.cop_50 and heat_pump.average_heating_cop."""
+    pusher = HomeAssistantSensorPusher("https://172.30.32.1:8123", "fake_token")
+    nested = {
+        "dhw_cop": {"cop_50": 2.05},
+        "heat_pump": {"average_heating_cop": 4.2},
+    }
+    with patch("api.secrets_store.load_json", return_value=nested):
+        assert pusher._load_calibrated_cops() == (2.05, 4.2)

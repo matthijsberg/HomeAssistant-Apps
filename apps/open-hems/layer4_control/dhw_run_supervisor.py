@@ -69,6 +69,7 @@ class DhwRunSupervisor:
         boost_setpoint_c: float = BOOST_SETPOINT_C,
         no_effect_timeout_min: float = 10.0,
         no_effect_cooldown_min: float = 60.0,
+        unknown_temp_grace_min: float = 0.0,
     ):
         self.store = store
         self.hysteresis_c = hysteresis_c
@@ -78,14 +79,18 @@ class DhwRunSupervisor:
         self.boost_setpoint_c = boost_setpoint_c
         self.no_effect_timeout_min = no_effect_timeout_min
         self.no_effect_cooldown_min = no_effect_cooldown_min
+        self.unknown_temp_grace_min = max(0.0, float(unknown_temp_grace_min))
         self._run_key: Optional[str] = None          # started_at of the run whose effect is being tracked
         self._heating_seen = False
         self._stopped_since: Optional[datetime] = None
         self._cooldown_until: Optional[datetime] = None
+        self._unknown_temp_since: Optional[datetime] = None
 
     @classmethod
     def from_config(cls, store: Any, cfg: Optional[Dict[str, Any]] = None) -> "DhwRunSupervisor":
-        sup = cls(store=store)
+        # Live daemon tolerates brief (<= 3 min) transient sensor dropouts (e.g. HA/P1P2 restart)
+        # on an already in-flight run without clearing its 50 °C stop commitment; new runs are never armed blind.
+        sup = cls(store=store, unknown_temp_grace_min=3.0)
         sup.apply_config(cfg)
         return sup
 
@@ -137,8 +142,26 @@ class DhwRunSupervisor:
         h = self.hysteresis_c
         daikin_first = engine != "dp"
 
-        # 1. No valid tank temperature: never force DHW without being able to stop it
+        # 1. No valid tank temperature: never arm a new forced DHW run blind; hold an already
+        #    in-flight run only within `unknown_temp_grace_min` (protects against brief HA/MQTT blips).
         if tank_temp_c is None:
+            if in_flight and mode != "forced_off" and self.unknown_temp_grace_min > 0.0:
+                if self._unknown_temp_since is None:
+                    self._unknown_temp_since = now
+                elapsed_unknown = (now - self._unknown_temp_since).total_seconds() / 60.0
+                if elapsed_unknown < self.unknown_temp_grace_min:
+                    run_target = float(in_flight.get("target_temp_c", self.elephant_setpoint_c))
+                    run_mode = normalize_mode(in_flight.get("mode", "forced_on"))
+                    if run_mode not in DHW_FORCE_MODES:
+                        run_mode = "forced_on"
+                    exec_mode = mode if mode in DHW_FORCE_MODES else run_mode
+                    return DhwDispatchDecision(
+                        exec_mode,
+                        run_target,
+                        "continued",
+                        "Tanktemperatuur tijdelijk onbekend: lopende DHW-run behouden binnen gratieperiode",
+                    )
+            self._unknown_temp_since = None
             action = "none"
             if in_flight:
                 self.store.clear_in_flight_run()
@@ -148,6 +171,8 @@ class DhwRunSupervisor:
                                            "Tanktemperatuur onbekend: geen geforceerde DHW-run (Elephant baseline)")
             return DhwDispatchDecision(mode, self.elephant_setpoint_c, action,
                                        "Tanktemperatuur onbekend" if action == "cleared" else None)
+
+        self._unknown_temp_since = None
 
         # 2. Hard peak lockout always wins and ends any commitment
         if mode == "forced_off":

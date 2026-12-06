@@ -3,8 +3,8 @@ FROM ${BUILD_FROM}
 
 ENV LANG=C.UTF-8
 
-# Install python and runtime dependencies
-RUN apk add --no-cache \
+# Install python and runtime dependencies (upgrade base Alpine packages first to patch musl/OS CVEs)
+RUN apk upgrade --no-cache && apk add --no-cache \
     python3 \
     py3-pip \
     py3-requests \

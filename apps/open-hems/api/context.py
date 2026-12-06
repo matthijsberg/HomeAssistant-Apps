@@ -305,7 +305,9 @@ def _compute_and_publish_plan(store, horizon_hours: float):
         cur_room = _state_float(states_map, "sensor.hc_sensors_temperature_room", 15.0, 35.0)
     from integrations.daikin_altherma.reader import read_room_climate
     from layer4_control.room_thermostat_buffer import get_room_thermostat_buffer_controller
-    room_sp = read_room_climate(states_map).setpoint_c
+    room_clim = read_room_climate(states_map)
+    room_sp = room_clim.setpoint_c
+    cur_eco_room = room_clim.eco_temp_c
     cur_thermostat_sp = (
         (room_sp if room_sp is not None and 15.0 <= room_sp <= 25.0 else None)
         or _attr_float(states_map, "climate.woonkamer_climate_daikin", "target_temp_low", 15.0, 25.0)
@@ -365,6 +367,7 @@ def _compute_and_publish_plan(store, horizon_hours: float):
         current_floor_temp=cur_floor,
         target_room_temp=cur_baseline_comfort,
         thermostat_setpoint=cur_thermostat_sp,
+        eco_room_temp=cur_eco_room,
         is_buffering=is_buffering,
         last_hardware_reading_time=last_hw_time,
         is_space_heating_enabled=is_cv_enabled,

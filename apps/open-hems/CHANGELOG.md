@@ -10,6 +10,76 @@ and this project adheres to our **4-Tier Semantic Versioning Specification**:
 
 ---
 
+## [0.112.2] - 2026-12-06
+
+## What’s changed
+
+## 🛡️ Security
+
+- 🛡️ Added `apk upgrade --no-cache` before `apk add --no-cache` in `Dockerfile`, upgrading Alpine `musl` / `musl-utils` to `1.2.6-r3` and remediating HIGH `CVE-2026-107891`
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_f569cd81b9`, Verdict: CLEAN]
+
+## [0.112.1] - 2026-12-05
+
+## What’s changed
+
+## 🐛 Bug fixes
+- 🐛 **External Manual-Hold Entity Support (`layer4_control/manual_override.py`, `daemon.py`):**
+  - Added generic site-configurable `manual_hold_entities` (`dhw_boiler.manual_hold_entities` / `manual_override.hold_entities`) with zero hardcoded entity names in core.
+  - When any configured external hold entity is `on` (e.g. a Home Assistant manual 60 °C DHW boost started while Open HEMS is already mid-50 °C SG4 run), Open HEMS yields Smart Grid actuation and 50 °C DHW auto-release immediately while continuing to emit the dispatch heartbeat.
+  - On hold release, Open HEMS adopts the live Smart Grid state without triggering a false manual override and clears `cv_forced_off_by_hems` if CV master is already back `on` (preserving ownership if CV is still `off`).
+
+## 🧰 Maintenance
+- 📚 Documented external manual-hold entities in `knowledge/architecture/actuator-ownership.md`.
+- 🧪 Added regression tests in `tests/unit/test_manual_override.py` covering mid-run manual boost collisions, restart persistence, clean release, and CV ownership preservation — 406 tests passing.
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`daemon.py`, `layer4_control/manual_override.py`) [Job: rev_ca80d2c612, Verdict: CLEAN].
+
+## [0.112.0] - 2026-12-03
+
+## What’s changed
+
+## 🚀 Features
+- 🚀 **Economic Spitsblok Window Optimization & All-Day Plateau Splitting (`layer3_scheduling/peak_detection.py`, `layer3_scheduling/lockout_economics.py`, `layer3_scheduling/central_planner.py`):**
+  - Replaced blind highest-average-price crest selection with `optimize_peak_lockout_window()`, maximizing net euro savings (`saving_eur`) across verified EPEX Day-Ahead slots so lockouts align cleanly with post-peak tariff drops instead of restarting mid-plateau into high tariffs.
+  - Split all-day high-price plateaus spanning both morning (`06:00–11:00`) and evening (`15:00–22:00`) windows at the lowest-price midday slot (`11:00–15:00`) so morning and evening spits windows each receive an independent candidate lockout while preserving the 120-minute inter-lockout dwell time.
+  - Extended evening spits candidate hours to `15:00–22:00` (with elevated shoulder tail inclusion strictly when prices remain `>= P50 + €0.10` and `>= 70%` of cluster average).
+- 🌡️ **Heat Pump Eco Comfort Floor & Dynamic Lockout Ceiling (`integrations/daikin_altherma/reader.py`, `interlocks.py`, `actuator.py`, `layer1_data_collection/sanitizer.py`, `layer4_control/lockout_guard.py`, `api/context.py`, `daemon.py`):**
+  - Read-only ingestion of the heat pump's own Eco heating preset (`number.hc_mode_preset_heating_eco`, e.g. `19.0 °C`) into `CleanTelemetryFrame.eco_room_temp` and live Layer 4 `evaluate_live_lockout_guard()` via the shared `resolve_cv_lockout_floors()` Single Source of Truth (safely clamped to `[setpoint - 2.5 °C, setpoint - 0.5 °C]` with `0.3 °C` start headroom).
+  - Raised the dynamic comfort-bounded lockout ceiling & Layer 4 hardware safety circuit breaker to `peak_lockout.max_lockout_mins` (default `300m` / `5h` when the Eco comfort floor is active; `150m` / `2.5h` without an Eco floor) and exposed `peak_lockout.max_lockout_mins` and `peak_lockout.use_hp_eco_floor` in `/api/settings`.
+
+## 🧰 Maintenance
+- 📚 Updated OKF v0.2 architecture invariant (`knowledge/architecture/peak-lockout-semantics.md`) and WebUI documentation copy (`web/index.html`).
+- 🧪 Expanded unit & architecture regression tests (`tests/unit/test_lockout_economics.py`, `test_lockout_guard.py`, `test_daikin_interlocks.py`, `test_manual_override.py`, `test_central_planner_dhw_policy.py`, `tests/architecture/test_chart_visual_contracts.py`, `scripts/verify_data_integrity.py`) — 403 tests passing.
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`api/context.py`, `daemon.py`, `integrations/daikin_altherma/*`, `layer1_data_collection/sanitizer.py`, `layer3_scheduling/*`, `layer4_control/lockout_guard.py`) [Job: rev_ec20b6433b, Verdict: CLEAN].
+
+## [0.111.2] - 2026-11-30
+
+## What’s changed
+
+## 🐛 Bug fixes
+- 🐛 **Operating Envelope & Spitsblokkades GUI (`layer3_scheduling/peak_detection.py`, `api/routes_schedule.py`, `config/mode_catalog.json`, `web/index.html`, `web/js/app.js`):**
+  - Scoped `dynamic_peaks` in `/api/schedule/chart-data` via `filter_dynamic_peaks_for_horizon()` to the active 24h/48h display horizon and added calendar day metadata (`day_label`, `day_offset`), eliminating duplicate day-2 `Avondspits` entries bleeding into the 24h view.
+  - Restored amber 45° diagonal hatching (`css_pattern`) for `advised_off` in `config/mode_catalog.json` so the horizontal timeline bar matches the legend and Chart.js overlays.
+  - Separated hard SG1 lockouts (`🔒`, red) from downgraded soft peak advice (`⚠️`, amber) per row with explicit degradation reasons (e.g. `doorlopen (3,9% ≤ 10%)`, `spread < €0,05`), accurate header/subtext (removing the contradictory 2,5u cap notice on soft-only peaks), and horizon-aware card titles (`24-Uurs` vs `48-Uurs`).
+  - Removed static mock DHW placeholders (`Zonnebuffer Boost (60°C)`, `~3.8 kWh`, `~715L`) from `web/index.html` and handled `0 kWh` / `Geen run` cleanly in `web/js/app.js`.
+
+## 🧰 Maintenance
+- 🧰 Added unit test coverage for `advised_off` diagonal pattern and `filter_dynamic_peaks_for_horizon()` 24h/48h filtering (`tests/unit/test_tariff_and_catalog.py`).
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`config/mode_catalog.json`, `layer3_scheduling/peak_detection.py`, `api/routes_schedule.py`, `web/index.html`, `web/js/app.js`) [Job: rev_a75ce2130f, Verdict: CLEAN].
+
+## [0.111.1] - 2026-11-27
+
+### Bug Fixes
+- **Home Assistant Restart & Upgrade Dispatch Resilience (`integrations/homeassistant/client.py`, `layer4_control/manual_override.py`, `layer4_control/dhw_run_supervisor.py`, `daemon.py`):** Fixes a chain reaction during Home Assistant container upgrades/restarts where partial `/api/states` boot snapshots cleared an active 50 °C DHW run, partially switched `input_select` before HA's Smart Grid sync automation loaded (leaving physical `S10S`/`S11S` relays stuck on SG4), and triggered a false 120-minute manual override hold that heated the boiler to 60 °C during morning peak hours:
+  - Added `check_ha_core_running()` (`/api/config` `state == "RUNNING"`) in `fetch_ha_entities()` and `check_dispatch_entities_ready()` in `execute_live_dispatch()` to skip dispatch ticks cleanly (up to 5 min) during partial HA boots while arming a 90 s post-restart re-sync grace window.
+  - Added multi-domain HA boot-cluster auto-detection (`detect_ha_boot_cluster()`) and `mark_ha_restart_grace()` in `ManualOverrideManager` so HA startup waves suppress false manual overrides and force-align both `input_select` and physical `S10S`/`S11S` relays (`force_resync=True`).
+  - Added an atomic CV-master readability pre-check in `make_daikin_ha_actuator()` so `input_select` is never half-written when `switch.hc_mode_altherma_on` is unavailable, plus a safety net keeping `hems_expected_option` synced on partial writes.
+  - Added `unknown_temp_grace_min=3.0` debounce in `DhwRunSupervisor.from_config()` so an already in-flight DHW run survives brief (<= 3 min) transient sensor dropouts without clearing its target commitment (new runs are still never armed blind).
+- **Regression Coverage (`tests/unit/test_ha_restart_resilience.py`):** Added unit and end-to-end replay tests reproducing the 2026-11-27 HA upgrade incident (393 tests green).
+
 ## [0.111.0] - 2026-11-26
 
 ### Features

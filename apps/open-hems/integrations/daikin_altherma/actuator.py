@@ -64,7 +64,8 @@ class DaikinActuator(IActuatorController):
         mode: str,
         current_cv_switch_state: bool = True,
         target_temp: Optional[float] = None,
-        current_continuous_lockout_mins: float = 0.0
+        current_continuous_lockout_mins: float = 0.0,
+        max_continuous_lockout_mins: float = DaikinInterlock.DEFAULT_MAX_CONTINUOUS_LOCKOUT_MINS,
     ) -> bool:
         """
         Switches physical relays S10S and S11S (SG1..SG4) and hydraulic switches.
@@ -76,7 +77,8 @@ class DaikinActuator(IActuatorController):
             requested_mode=normalized_mode,
             current_cv_switch_state=current_cv_switch_state,
             target_temp=target_temp,
-            current_continuous_lockout_mins=current_continuous_lockout_mins
+            current_continuous_lockout_mins=current_continuous_lockout_mins,
+            max_continuous_lockout_mins=max_continuous_lockout_mins,
         )
 
         success = True
@@ -180,12 +182,17 @@ class DaikinActuator(IActuatorController):
         current_cv_switch_state = bool(params.get("current_cv_switch_state", True))
         target_temp = params.get("target_temp")
         current_continuous_lockout_mins = float(params.get("current_continuous_lockout_mins", 0.0) or 0.0)
+        max_continuous_lockout_mins = float(
+            params.get("max_continuous_lockout_mins", DaikinInterlock.DEFAULT_MAX_CONTINUOUS_LOCKOUT_MINS)
+            or DaikinInterlock.DEFAULT_MAX_CONTINUOUS_LOCKOUT_MINS
+        )
 
         return self.apply_smart_grid_mode(
             mode=str(requested_mode),
             current_cv_switch_state=current_cv_switch_state,
             target_temp=target_temp,
-            current_continuous_lockout_mins=current_continuous_lockout_mins
+            current_continuous_lockout_mins=current_continuous_lockout_mins,
+            max_continuous_lockout_mins=max_continuous_lockout_mins,
         )
 
     def execute_mode(
@@ -193,7 +200,8 @@ class DaikinActuator(IActuatorController):
         requested_mode: str,
         current_cv_switch_state: bool = True,
         target_temp: Optional[float] = None,
-        current_continuous_lockout_mins: float = 0.0
+        current_continuous_lockout_mins: float = 0.0,
+        max_continuous_lockout_mins: float = DaikinInterlock.DEFAULT_MAX_CONTINUOUS_LOCKOUT_MINS,
     ) -> ActuationResult:
         """
         Backwards-compatible wrapper that constructs a canonical DeviceCommand,
@@ -209,6 +217,7 @@ class DaikinActuator(IActuatorController):
                 "current_cv_switch_state": current_cv_switch_state,
                 "target_temp": target_temp,
                 "current_continuous_lockout_mins": current_continuous_lockout_mins,
+                "max_continuous_lockout_mins": max_continuous_lockout_mins,
             },
             priority=2
         )
@@ -219,7 +228,8 @@ class DaikinActuator(IActuatorController):
                 requested_mode=requested_mode,
                 current_cv_switch_state=current_cv_switch_state,
                 target_temp=target_temp,
-                current_continuous_lockout_mins=current_continuous_lockout_mins
+                current_continuous_lockout_mins=current_continuous_lockout_mins,
+                max_continuous_lockout_mins=max_continuous_lockout_mins,
             )
             return ActuationResult(
                 success=False,

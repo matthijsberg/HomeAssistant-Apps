@@ -113,6 +113,16 @@ class CleanTelemetryFrame:
     def is_buffering(self) -> bool:
         return bool(self.metadata.get("is_buffering", False))
 
+    @property
+    def eco_room_temp(self) -> Optional[float]:
+        raw = self.metadata.get("eco_room_temp_c")
+        if raw is None:
+            return None
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return None
+
 
 class TelemetrySanitizer:
     """
@@ -134,6 +144,7 @@ class TelemetrySanitizer:
         current_floor_temp: Optional[float] = None,
         target_room_temp: Optional[float] = None,
         thermostat_setpoint: Optional[float] = None,
+        eco_room_temp: Optional[float] = None,
         is_buffering: bool = False,
         last_hardware_reading_time: Optional[datetime] = None,
         is_space_heating_enabled: bool = True,
@@ -374,6 +385,11 @@ class TelemetrySanitizer:
 
         base_target = round(max(15.0, min(25.0, target_room_temp)), 1) if target_room_temp is not None else 20.0
         live_sp = round(max(15.0, min(25.0, thermostat_setpoint)), 1) if thermostat_setpoint is not None else base_target
+        eco_room = (
+            round(max(10.0, min(25.0, float(eco_room_temp))), 1)
+            if eco_room_temp is not None
+            else None
+        )
 
         return CleanTelemetryFrame(
             timestamp=now,
@@ -388,6 +404,7 @@ class TelemetrySanitizer:
                 "target_room_temp_c": base_target,
                 "baseline_comfort_temp_c": base_target,
                 "thermostat_setpoint_c": live_sp,
+                "eco_room_temp_c": eco_room,
                 "is_buffering": is_buffering,
                 "is_space_heating_enabled": is_space_heating_enabled,
                 "nowcasting": {

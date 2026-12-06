@@ -1,7 +1,7 @@
 ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-debian:trixie
-FROM ghcr.io/langfuse/langfuse:4.88.0 AS langfuse-web-source
-FROM ghcr.io/langfuse/langfuse-worker:4.88.0 AS langfuse-worker-source
-FROM chrislusf/seaweedfs:4.55 AS seaweedfs-source
+FROM ghcr.io/langfuse/langfuse:4.94.0 AS langfuse-web-source
+FROM ghcr.io/langfuse/langfuse-worker:4.94.0 AS langfuse-worker-source
+FROM chrislusf/seaweedfs:4.56 AS seaweedfs-source
 FROM clickhouse/clickhouse-server:26.3-alpine AS clickhouse-source
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie AS migrate-builder

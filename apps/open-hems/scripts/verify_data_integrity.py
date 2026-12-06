@@ -261,7 +261,7 @@ def check_chart_contracts_and_overlays(errors: list):
             if not (0 <= s_idx <= e_idx < total_slots):
                 log_fail(f"Spitsblok range out of bounds ({res_label}): {s}", errors)
             dur_slots = e_idx - s_idx + 1
-            max_dur = 20 if is_15m else 5
+            max_dur = 20 if is_15m else 6  # max 5h (spans up to 6 clock-hour bars when starting off :00)
             if dur_slots > max_dur:
                 log_fail(f"Spitsblok duration excessive ({res_label}): {dur_slots} slots exceeds {max_dur}!", errors)
             for i in range(s_idx, e_idx + 1):

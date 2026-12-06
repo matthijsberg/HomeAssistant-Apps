@@ -307,7 +307,11 @@ class HomeAssistantSensorPusher:
         return tax, markup
 
     def _load_calibrated_cops(self) -> Tuple[Optional[float], Optional[float]]:
-        """Loads real calibrated (dhw_cop, cv_cop) from heatpump_model_parameters.json."""
+        """
+        Loads real calibrated (dhw_cop, cv_cop) from heatpump_model_parameters.json.
+        Supports both top-level legacy keys and Open HEMS nested calibrated keys
+        (dhw_cop.cop_50, heat_pump.average_heating_cop). Returns None if uncalibrated.
+        """
         from api.secrets_store import PARAMS_FILE, load_json
 
         params = load_json(PARAMS_FILE, default={})
@@ -321,8 +325,17 @@ class HomeAssistantSensorPusher:
             except (TypeError, ValueError):
                 return None
 
+        dhw_section = params.get("dhw_cop") if isinstance(params.get("dhw_cop"), dict) else {}
+        hp_section = params.get("heat_pump") if isinstance(params.get("heat_pump"), dict) else {}
+
         dhw_cop = _valid_cop(params.get("dhw_average_cop"), 1.2, 4.5)
+        if dhw_cop is None:
+            dhw_cop = _valid_cop(dhw_section.get("cop_50"), 1.2, 4.5)
+
         cv_cop = _valid_cop(params.get("heating_average_cop"), 1.5, 7.0)
+        if cv_cop is None:
+            cv_cop = _valid_cop(hp_section.get("average_heating_cop"), 1.5, 7.0)
+
         return dhw_cop, cv_cop
 
     def _query_openhems_influx(self, query: str) -> Optional[Dict[str, Any]]:

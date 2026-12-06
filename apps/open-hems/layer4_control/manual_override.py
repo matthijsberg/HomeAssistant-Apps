@@ -29,12 +29,13 @@ Contract:
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 SG_SELECT_ENTITY = "input_select.warmtepomp_smart_grid_modus"
 SG_S10S_ENTITY = "switch.warmtepomp_smart_grid_1_s10s"
 SG_S11S_ENTITY = "switch.warmtepomp_smart_grid_2_s11s"
+CV_MASTER_ENTITY = "switch.hc_mode_altherma_on"
 MANUAL_OVERRIDES_STATE_KEY = "manual_overrides"
 
 # Maximum safety cap if the user manually selects SG1 (Geforceerd uit)
@@ -45,6 +46,22 @@ DEFAULT_USER_HOLD_FALLBACK_MINS = 120.0
 MIN_OVERRIDE_WINDOW_MINS = 15.0
 # Relay disagreement grace period so HA's input_select -> switch sync automation never false-triggers
 RELAY_SYNC_GRACE_SECONDS = 10.0
+# Post-Home-Assistant-restart re-sync grace window (suppresses false manual overrides while HA boots & syncs)
+HA_RESTART_RESYNC_GRACE_SECONDS = 90.0
+# Boot-cluster auto-detection: simultaneous last_changed wave across unrelated HA domains
+HA_BOOT_CLUSTER_WINDOW_SECONDS = 90.0
+HA_BOOT_CLUSTER_SPAN_SECONDS = 15.0
+HA_BOOT_CLUSTER_MIN_ENTITIES = 4
+HA_BOOT_PROBE_ENTITIES: Tuple[str, ...] = (
+    SG_SELECT_ENTITY,
+    SG_S10S_ENTITY,
+    SG_S11S_ENTITY,
+    "switch.hc_mode_altherma_on",
+    "binary_sensor.hc_dhw_dhw",
+    "climate.hc_dhw_dhw_setpoint",
+    "sensor.hc_dhw_dhw_setpoint",
+)
+_SG_ONLY_ENTITIES = frozenset((SG_SELECT_ENTITY, SG_S10S_ENTITY, SG_S11S_ENTITY))
 
 MODE_TO_HA_OPTION: Dict[str, str] = {
     "forced_off": "Geforceerd uit",
@@ -93,6 +110,49 @@ def _norm_mode(mode: Any) -> str:
     return cleaned
 
 
+def detect_ha_boot_cluster(
+    states_map: Optional[Dict[str, Dict[str, Any]]],
+    now_utc: Optional[datetime] = None,
+) -> Optional[datetime]:
+    """
+    Detects a recent Home Assistant Core restart/upgrade directly from `last_changed` timestamps.
+    When HA Core boots, unrelated entities across multiple domains (DHW enable, setpoint climate,
+    CV master, Smart Grid select/relays) all receive `last_changed` within a few seconds of each
+    other. A genuine manual Smart Grid toggle only touches SG entities (<= 3 entities, 0 non-SG).
+
+    Returns the boot timestamp (`max(last_changed)`) if a boot cluster within the last
+    HA_BOOT_CLUSTER_WINDOW_SECONDS is detected, otherwise None.
+    """
+    if not states_map:
+        return None
+    now = now_utc or datetime.now(timezone.utc)
+    recent_sg: List[datetime] = []
+    recent_non_sg: List[datetime] = []
+
+    for eid in HA_BOOT_PROBE_ENTITIES:
+        st_obj = states_map.get(eid)
+        if not isinstance(st_obj, dict):
+            continue
+        lc = _parse_iso(st_obj.get("last_changed"))
+        if lc is None:
+            continue
+        age_s = (now - lc).total_seconds()
+        if -5.0 <= age_s <= HA_BOOT_CLUSTER_WINDOW_SECONDS:
+            if eid in _SG_ONLY_ENTITIES:
+                recent_sg.append(lc)
+            else:
+                recent_non_sg.append(lc)
+
+    all_recent = recent_sg + recent_non_sg
+    if len(all_recent) < HA_BOOT_CLUSTER_MIN_ENTITIES or len(recent_non_sg) < 2:
+        return None
+
+    span_s = (max(all_recent) - min(all_recent)).total_seconds()
+    if span_s <= HA_BOOT_CLUSTER_SPAN_SECONDS:
+        return max(all_recent)
+    return None
+
+
 def read_live_ha_option(states_map: Optional[Dict[str, Dict[str, Any]]]) -> Optional[str]:
     """
     Reads the current Smart Grid mode option from Home Assistant state.
@@ -136,6 +196,51 @@ def read_live_ha_option(states_map: Optional[Dict[str, Dict[str, Any]]]) -> Opti
         return relay_opt
 
     return sel_opt
+
+
+def extract_external_hold_entities(config: Optional[Dict[str, Any]]) -> List[str]:
+    """
+    Extracts configured external manual-hold entity IDs from site configuration.
+    Supports both `manual_override.hold_entities` and `dhw_boiler.manual_hold_entities`
+    so core stays 100% generic with zero site-specific entity names hardcoded.
+    """
+    if not isinstance(config, dict):
+        return []
+    seen: set[str] = set()
+    result: List[str] = []
+    sources = (
+        (config.get("manual_override") or {}).get("hold_entities")
+        if isinstance(config.get("manual_override"), dict)
+        else None,
+        (config.get("dhw_boiler") or {}).get("manual_hold_entities")
+        if isinstance(config.get("dhw_boiler"), dict)
+        else None,
+    )
+    for raw_list in sources:
+        if not isinstance(raw_list, list):
+            continue
+        for item in raw_list:
+            if isinstance(item, str):
+                eid = item.strip()
+                if eid and eid not in seen:
+                    seen.add(eid)
+                    result.append(eid)
+    return result
+
+
+def get_active_external_holds(
+    states_map: Optional[Dict[str, Dict[str, Any]]],
+    hold_entities: Sequence[str],
+) -> List[str]:
+    """Returns configured external hold entities whose live HA state is 'on'."""
+    if not states_map or not hold_entities:
+        return []
+    active: List[str] = []
+    for eid in hold_entities:
+        st_obj = states_map.get(eid)
+        if isinstance(st_obj, dict) and str(st_obj.get("state", "")).strip().lower() == "on":
+            active.append(eid)
+    return active
 
 
 def compute_planned_window_end(
@@ -264,6 +369,9 @@ class ManualOverrideManager:
         blob.setdefault("hems_expected_option", None)
         blob.setdefault("hems_expected_mode", None)
         blob.setdefault("hems_expected_window_end_iso", None)
+        blob.setdefault("ha_restart_resync_until_iso", None)
+        if not isinstance(blob.get("external_hold_entities"), list):
+            blob["external_hold_entities"] = []
         if not isinstance(blob.get("active_suppressions"), list):
             blob["active_suppressions"] = []
         return blob
@@ -297,6 +405,36 @@ class ManualOverrideManager:
             self._save_blob(blob)
         return kept
 
+    def mark_ha_restart_grace(
+        self,
+        now_utc: Optional[datetime] = None,
+        grace_seconds: float = HA_RESTART_RESYNC_GRACE_SECONDS,
+    ) -> str:
+        """
+        Arms a post-HA-restart re-sync grace window. During this window, external override
+        detection is suspended and transition-only dispatch caches are cleared so Open HEMS
+        actively re-aligns `input_select` and physical S10S/S11S relays to the canonical plan.
+        """
+        now = now_utc or datetime.now(timezone.utc)
+        blob = self._load_blob()
+        new_until = now + timedelta(seconds=float(grace_seconds))
+        existing_until = _parse_iso(blob.get("ha_restart_resync_until_iso"))
+        until_dt = max(existing_until, new_until) if existing_until is not None else new_until
+        blob["ha_restart_resync_until_iso"] = until_dt.isoformat()
+        self._save_blob(blob)
+        if self._state:
+            self._state.set("last_dispatched_smart_grid_option", None)
+            self._state.set("last_dispatched_s10s", None)
+            self._state.set("last_dispatched_s11s", None)
+        return until_dt.isoformat()
+
+    def is_in_ha_restart_grace(self, now_utc: Optional[datetime] = None) -> bool:
+        """Returns True while the post-HA-restart re-sync grace window is active."""
+        now = now_utc or datetime.now(timezone.utc)
+        blob = self._load_blob()
+        until_dt = _parse_iso(blob.get("ha_restart_resync_until_iso"))
+        return until_dt is not None and until_dt > now
+
     def get_status_snapshot(self, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
         """Diagnostic snapshot for /api/health/consistency."""
         now = now_utc or datetime.now(timezone.utc)
@@ -305,13 +443,74 @@ class ManualOverrideManager:
         if changed:
             blob["active_suppressions"] = active
             self._save_blob(blob)
+        until_dt = _parse_iso(blob.get("ha_restart_resync_until_iso"))
+        ext_holds = list(blob.get("external_hold_entities") or [])
         return {
             "hems_expected_option": blob.get("hems_expected_option"),
             "hems_expected_mode": blob.get("hems_expected_mode"),
             "hems_expected_window_end_iso": blob.get("hems_expected_window_end_iso"),
+            "ha_restart_resync_until_iso": blob.get("ha_restart_resync_until_iso"),
+            "ha_restart_grace_active": bool(until_dt is not None and until_dt > now),
+            "external_hold_active": bool(ext_holds),
+            "external_hold_entities": ext_holds,
             "active_count": len(active),
             "active_suppressions": active,
         }
+
+    def reconcile_external_hold(
+        self,
+        states_map: Optional[Dict[str, Dict[str, Any]]],
+        hold_entities: Sequence[str],
+        now_utc: Optional[datetime] = None,
+    ) -> Tuple[bool, bool, List[str]]:
+        """
+        Checks configured external manual-hold entities (e.g. HA input_boolean manual DHW
+        boost triggers). While any configured entity is 'on', Open HEMS yields control
+        (pausing SG actuation and 50 °C DHW auto-release) even when Smart Grid was already
+        in 'Geforceerd aan' (SG4) from an in-flight scheduled run.
+
+        Returns `(hold_active, newly_entered, active_entities)`.
+        When the external hold turns back off, adopts the live HA Smart Grid option so the
+        immediately following `reconcile_external_state()` tick never fires a false override.
+        """
+        _ = now_utc or datetime.now(timezone.utc)
+        blob = self._load_blob()
+        prev_holds = list(blob.get("external_hold_entities") or [])
+        active_holds = get_active_external_holds(states_map, hold_entities)
+        live_opt = read_live_ha_option(states_map)
+
+        if active_holds:
+            newly_entered = (prev_holds != active_holds) and (not prev_holds)
+            changed = (prev_holds != active_holds)
+            blob["external_hold_entities"] = list(active_holds)
+            if live_opt is not None and blob.get("hems_expected_option") != live_opt:
+                blob["hems_expected_option"] = live_opt
+                blob["hems_expected_mode"] = OPTION_TO_MODES[live_opt][0]
+                changed = True
+            if changed:
+                self._save_blob(blob)
+            return True, newly_entered, active_holds
+
+        if prev_holds:
+            blob["external_hold_entities"] = []
+            if live_opt is not None:
+                blob["hems_expected_option"] = live_opt
+                blob["hems_expected_mode"] = OPTION_TO_MODES[live_opt][0]
+            blob["hems_expected_window_end_iso"] = None
+            self._save_blob(blob)
+            if self._state:
+                self._state.set("last_dispatched_smart_grid_option", None)
+                # If the external automation already restored CV master ON, clear HEMS ownership flag;
+                # if CV master is still OFF, keep cv_forced_off_by_hems intact so HEMS restores it safely.
+                if (
+                    states_map
+                    and isinstance(states_map.get(CV_MASTER_ENTITY), dict)
+                    and states_map[CV_MASTER_ENTITY].get("state") == "on"
+                    and bool(self._state.get("cv_forced_off_by_hems", False))
+                ):
+                    self._state.set("cv_forced_off_by_hems", False)
+
+        return False, False, []
 
     def reconcile_external_state(
         self,
@@ -329,6 +528,21 @@ class ManualOverrideManager:
         blob = self._load_blob()
         active, pruned = self._prune_suppressions(blob["active_suppressions"], now)
         blob["active_suppressions"] = active
+
+        # Detect HA Core restart/upgrade boot wave directly from multi-domain last_changed cluster
+        boot_dt = detect_ha_boot_cluster(states_map, now)
+        if boot_dt is not None:
+            if pruned:
+                self._save_blob(blob)
+            self.mark_ha_restart_grace(boot_dt)
+            return None
+
+        # Suppress override detection during post-HA-restart re-sync grace window
+        grace_until = _parse_iso(blob.get("ha_restart_resync_until_iso"))
+        if grace_until is not None and grace_until > now:
+            if pruned:
+                self._save_blob(blob)
+            return None
 
         live_opt = read_live_ha_option(states_map)
         if live_opt is None:

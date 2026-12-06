@@ -26,10 +26,13 @@ from layer3_scheduling.central_planner import CentralPlanner
 from layer3_scheduling.plan_store import PlanStore
 from layer4_control.dispatch_state import PersistentState
 from layer4_control.manual_override import (
+    CV_MASTER_ENTITY,
     ManualOverrideManager,
     SG_S10S_ENTITY,
     SG_S11S_ENTITY,
     SG_SELECT_ENTITY,
+    extract_external_hold_entities,
+    get_active_external_holds,
     read_live_ha_option,
 )
 
@@ -84,16 +87,17 @@ def test_forced_off_override_suppresses_entire_evening_peak_and_allows_next_morn
     mgr = ManualOverrideManager(state)
     store = PlanStore(persistence_path=None)
 
-    t0 = datetime(2026, 11, 23, 16, 45, tzinfo=AMS)
+    # Start at 18:00 CET inside the economically optimal evening lockout crest (18:00-20:30)
+    t0 = datetime(2026, 11, 23, 18, 0, tzinfo=AMS)
     frame = _make_evening_and_morning_frame(t0, n=96)
     plan0 = CentralPlanner.plan(frame, current_dhw_temp=48.0, store=store, min_lockout_saving_pct=10.0)
     assert plan0.slots[0].mode_code.value == "forced_off"
 
-    # Open HEMS dispatches forced_off at 16:45
+    # Open HEMS dispatches forced_off at 18:00
     mgr.record_hems_dispatch("forced_off", plan0, plan0.slots[0], now_utc=t0.astimezone(timezone.utc))
 
-    # At 17:24, user manually changes HA input_select to Automatisch
-    t_ov = datetime(2026, 11, 23, 17, 25, tzinfo=AMS)
+    # At 18:25, user manually changes HA input_select to Automatisch
+    t_ov = datetime(2026, 11, 23, 18, 25, tzinfo=AMS)
     ha_states = {
         SG_SELECT_ENTITY: {"state": "Automatisch", "last_changed": t_ov.astimezone(timezone.utc).isoformat()},
         SG_S10S_ENTITY: {"state": "off", "last_changed": t_ov.astimezone(timezone.utc).isoformat()},
@@ -258,3 +262,132 @@ def test_direct_relay_flip_detected_and_sync_lag_ignored():
         SG_S11S_ENTITY: {"state": "off", "last_changed": (t_sel + timedelta(seconds=30)).isoformat()},
     }
     assert read_live_ha_option(states_flip) == "Automatisch"
+
+
+def test_extract_external_hold_entities_generic_and_deduplicated():
+    assert extract_external_hold_entities(None) == []
+    assert extract_external_hold_entities({}) == []
+    cfg = {
+        "manual_override": {
+            "hold_entities": ["input_boolean.ext_hold_a", "  input_boolean.ext_hold_b  ", ""]
+        },
+        "dhw_boiler": {
+            "manual_hold_entities": ["input_boolean.ext_hold_b", "input_boolean.ext_hold_c"]
+        },
+    }
+    assert extract_external_hold_entities(cfg) == [
+        "input_boolean.ext_hold_a",
+        "input_boolean.ext_hold_b",
+        "input_boolean.ext_hold_c",
+    ]
+    assert get_active_external_holds(
+        {
+            "input_boolean.ext_hold_a": {"state": "off"},
+            "input_boolean.ext_hold_b": {"state": "on"},
+        },
+        extract_external_hold_entities(cfg),
+    ) == ["input_boolean.ext_hold_b"]
+
+
+def test_external_hold_during_active_hems_dhw_run_and_clean_release(tmp_path):
+    """
+    Regression test for the 2026-12-05 collision:
+      1. Open HEMS is mid-50 °C DHW run (SG4 'Geforceerd aan', cv_forced_off_by_hems=True).
+      2. User starts a manual 60 °C DHW boost while SG is ALREADY 'Geforceerd aan'.
+      3. External hold pauses Open HEMS cleanly (no 50 °C auto-release) across ticks & restarts.
+      4. When the manual boost finishes at 59.5 °C (HA sets SG -> 'Automatisch', CV -> 'on',
+         hold boolean -> 'off'), Open HEMS adopts 'Automatisch', clears cv_forced_off_by_hems,
+         and does NOT trigger a false external override.
+    """
+    state_file = tmp_path / "dispatch_state.json"
+    state = PersistentState(state_file)
+    state.set("cv_forced_off_by_hems", True)
+    mgr = ManualOverrideManager(state)
+    hold_cfg = ["input_boolean.manual_dhw_60c", "input_boolean.manual_dhw_setpoint"]
+
+    t0 = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+
+    class _S:
+        def __init__(self, idx, dt, mode):
+            self.slot_idx = idx
+            self.dt_iso = dt.isoformat()
+            self.mode_code = mode
+
+    class _P:
+        def __init__(self, slots):
+            self.resolution_mins = 15
+            self.slots = slots
+            self.dynamic_peaks = []
+
+    slots = [_S(i, t0 + timedelta(minutes=15 * i), "forced_on" if i < 3 else "normal") for i in range(8)]
+    plan = _P(slots)
+    mgr.record_hems_dispatch("forced_on", plan, slots[0], now_utc=t0)
+
+    # At 12:22 UTC, user flips manual 60C boolean ON while SG is ALREADY 'Geforceerd aan'
+    t_press = datetime(2026, 12, 5, 12, 22, tzinfo=timezone.utc)
+    states_hold = {
+        SG_SELECT_ENTITY: {"state": "Geforceerd aan", "last_changed": t0.isoformat()},
+        SG_S10S_ENTITY: {"state": "on", "last_changed": t0.isoformat()},
+        SG_S11S_ENTITY: {"state": "on", "last_changed": t0.isoformat()},
+        CV_MASTER_ENTITY: {"state": "off", "last_changed": t0.isoformat()},
+        "input_boolean.manual_dhw_60c": {"state": "on", "last_changed": t_press.isoformat()},
+        "input_boolean.manual_dhw_setpoint": {"state": "off", "last_changed": t0.isoformat()},
+    }
+    active, entered, entities = mgr.reconcile_external_hold(states_hold, hold_cfg, now_utc=t_press)
+    assert active is True and entered is True and entities == ["input_boolean.manual_dhw_60c"]
+
+    # Next tick (after container restart reload): still held, newly_entered=False (no log spam)
+    reloaded = ManualOverrideManager(PersistentState(state_file))
+    snap = reloaded.get_status_snapshot(t_press + timedelta(minutes=23))
+    assert snap["external_hold_active"] is True
+    assert snap["external_hold_entities"] == ["input_boolean.manual_dhw_60c"]
+    active2, entered2, _ = reloaded.reconcile_external_hold(states_hold, hold_cfg, now_utc=t_press + timedelta(minutes=23))
+    assert active2 is True and entered2 is False
+
+    # Manual boost finishes at 59.5C: HA reverts SG to Automatisch, restores CV ON, turns boolean OFF
+    t_done = datetime(2026, 12, 5, 13, 10, tzinfo=timezone.utc)
+    states_done = {
+        SG_SELECT_ENTITY: {"state": "Automatisch", "last_changed": t_done.isoformat()},
+        SG_S10S_ENTITY: {"state": "off", "last_changed": t_done.isoformat()},
+        SG_S11S_ENTITY: {"state": "off", "last_changed": t_done.isoformat()},
+        CV_MASTER_ENTITY: {"state": "on", "last_changed": t_done.isoformat()},
+        "input_boolean.manual_dhw_60c": {"state": "off", "last_changed": t_done.isoformat()},
+        "input_boolean.manual_dhw_setpoint": {"state": "off", "last_changed": t0.isoformat()},
+    }
+    active3, entered3, entities3 = reloaded.reconcile_external_hold(states_done, hold_cfg, now_utc=t_done)
+    assert active3 is False and entered3 is False and entities3 == []
+    assert reloaded.get_status_snapshot(t_done)["external_hold_active"] is False
+    # CV ownership flag cleared because HA already restored CV master ON
+    assert PersistentState(state_file).get("cv_forced_off_by_hems") is False
+    # Subsequent external override check must NOT fire a false override
+    ev = reloaded.reconcile_external_state(states_done, plan, slots[4], now_utc=t_done)
+    assert ev is None
+
+
+def test_external_hold_preserves_cv_ownership_if_cv_still_off_on_exit(tmp_path):
+    state = PersistentState(tmp_path / "dispatch_state.json")
+    state.set("cv_forced_off_by_hems", True)
+    mgr = ManualOverrideManager(state)
+    hold_cfg = ["input_boolean.manual_dhw_60c"]
+    t0 = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+
+    mgr.reconcile_external_hold(
+        {
+            SG_SELECT_ENTITY: {"state": "Geforceerd aan", "last_changed": t0.isoformat()},
+            CV_MASTER_ENTITY: {"state": "off", "last_changed": t0.isoformat()},
+            "input_boolean.manual_dhw_60c": {"state": "on", "last_changed": t0.isoformat()},
+        },
+        hold_cfg,
+        now_utc=t0,
+    )
+    # Hold exits while CV is STILL off -> cv_forced_off_by_hems must stay True so HEMS restores it safely
+    mgr.reconcile_external_hold(
+        {
+            SG_SELECT_ENTITY: {"state": "Automatisch", "last_changed": t0.isoformat()},
+            CV_MASTER_ENTITY: {"state": "off", "last_changed": t0.isoformat()},
+            "input_boolean.manual_dhw_60c": {"state": "off", "last_changed": t0.isoformat()},
+        },
+        hold_cfg,
+        now_utc=t0 + timedelta(minutes=10),
+    )
+    assert state.get("cv_forced_off_by_hems") is True

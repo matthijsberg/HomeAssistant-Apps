@@ -4,6 +4,20 @@ All notable changes to the Hermes Agent Home Assistant add-on are documented her
 
 The format follows the spirit of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions match the add-on `version` in `config.yaml`.
 
+## [2.9.2] - 2026-12-06
+
+## What’s changed
+
+## 🛡️ Security
+
+- 🛡️ Upgraded pinned Node.js from `26.12.1` to `26.14.0` (SHA-256 verified for `amd64` and `arm64`, bundling `npm 11.21.3` with `undici 6.29.1` and `brace-expansion 5.0.12`), remediating HIGH CVEs `CVE-2026-87018`, `CVE-2026-19534`, `CVE-2026-109869`, `CVE-2026-109383`, `CVE-2026-102278`, and `CVE-2026-102276`
+- 🛡️ Upgraded pinned Go toolchain from `1.27.3` to `1.27.4` (SHA-256 verified for `amd64` and `arm64`)
+- 🛡️ Sanitized dummy test fixture token in `tests/test_fork_features.py` to eliminate false-positive secret-scanner alerts
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_f569cd81b9`, Verdict: CLEAN]
+
 ## [2.9.1] - 2026-11-29
 
 ## What’s changed

@@ -1,7 +1,7 @@
 ---
 type: Invariant
 title: Dynamic Peak Lockout Semantics & Contiguous Crest Windows
-description: Distinction between macro-clustered peak pricing periods and strict contiguous hard lockout crests (<=150 min) in Open HEMS dispatch.
+description: Distinction between macro-clustered peak pricing periods and economically optimized, Eco-comfort-bounded contiguous hard lockout crests in Open HEMS dispatch.
 tags: [architecture, invariant, peak_detection, lockout, layer3]
 status: stable
 generated: { by: "agent:hermes", at: "2026-10-09T00:00:00Z" }
@@ -26,7 +26,7 @@ EPEX spot price profiles during morning (07:00–09:00) and evening (17:00–21:
 
 To solve this, `detect_dynamic_price_peaks` applies two-tier clustering:
 1. **Macro Peak Envelope (`PeakPeriod`):** Encompasses the entire high-tariff regime for user awareness, visual grouping, and pre-heat coasting advice.
-2. **Hard Lockout Crest (`hard_start_idx` to `hard_end_idx`):** Identifies the highest contiguous price block within the macro peak, capped strictly at $\le 150\text{ minutes}$ (10 quarter-hours in winter, 120 minutes in shoulder months).
+2. **Hard Lockout Crest (`hard_start_idx` to `hard_end_idx`):** Within each morning (`06:00–11:00`) and evening (`15:00–22:00`) spits window (splitting all-day high-price plateaus at the lowest-price midday slot), `optimize_peak_lockout_window` selects the contiguous verified-EPEX block maximizing net euro savings (`saving_eur`) while satisfying comfort, recovery headroom, and percentage-saving gates. With the heat pump's Eco comfort preset enabled (`peak_lockout.use_hp_eco_floor`, safely clamped to `[setpoint - 2.5 °C, setpoint - 0.5 °C]`), duration scales dynamically up to `peak_lockout.max_lockout_mins` (default 300 min / 5h); without an Eco preset it stays capped at 150 min (2.5h).
 
 ## 2. Invariants
 

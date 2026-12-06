@@ -101,6 +101,7 @@ CV_MASTER_SWITCH_ENTITY = "switch.hc_mode_altherma_on"
 ROOM_CLIMATE_ENTITY = "climate.woonkamer_climate_daikin"
 # Room heating circuit of the Daikin (P1P2): the setpoint Open HEMS reads and writes for floor pre-heat
 ROOM_HEATING_CIRCUIT_ENTITY = "climate.hc_room_room_heating"
+ROOM_ECO_PRESET_ENTITY = "number.hc_mode_preset_heating_eco"
 ROOM_SETPOINT_STEP_C = 0.5
 WRITE_BUDGET_ENTITY = "number.hc_bridge_write_budget"
 MADOKA_ROOM_SENSOR_ENTITY = "sensor.hc_sensors_temperature_room"
@@ -143,6 +144,7 @@ class RoomClimate:
     room_temp_c: Optional[float]
     setpoint_c: Optional[float]
     write_budget: Optional[float] = None
+    eco_temp_c: Optional[float] = None
 
 
 def read_dhw_activity(states_map: Dict[str, Any]) -> DhwActivity:
@@ -160,7 +162,7 @@ def read_dhw_activity(states_map: Dict[str, Any]) -> DhwActivity:
 
 
 def read_room_climate(states_map: Dict[str, Any]) -> RoomClimate:
-    """Room temperature from the Madoka (the heat pump controls on it); setpoint from the room heating circuit."""
+    """Room temperature from the Madoka (the heat pump controls on it); setpoint and Eco floor from P1P2."""
     states_map = states_map or {}
     attrs = states_map.get(ROOM_CLIMATE_ENTITY, {}).get("attributes", {}) or {}
     room = _as_float(attrs.get("current_temperature"), 5.0, 40.0)
@@ -169,7 +171,8 @@ def read_room_climate(states_map: Dict[str, Any]) -> RoomClimate:
     if setpoint is None:
         setpoint = _as_float(states_map.get("sensor.hc_room_room_heating_setpoint", {}).get("state"), 5.0, 30.0)
     write_budget = _as_float(states_map.get(WRITE_BUDGET_ENTITY, {}).get("state"), 0.0, 1000.0)
-    return RoomClimate(room_temp_c=room, setpoint_c=setpoint, write_budget=write_budget)
+    eco_temp = _as_float(states_map.get(ROOM_ECO_PRESET_ENTITY, {}).get("state"), 10.0, 25.0)
+    return RoomClimate(room_temp_c=room, setpoint_c=setpoint, write_budget=write_budget, eco_temp_c=eco_temp)
 
 
 def room_setpoint_service_call(setpoint_c: float) -> Tuple[str, str, Dict[str, Any]]:

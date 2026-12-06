@@ -1,5 +1,23 @@
 # Changelog
 
+## [6.0.21-6] - 2026-12-06 (Early Access Target)
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Upgraded bundled **UniFi Network Application** from `11.0.104-37279-1` to `11.1.61-38169-1` (`amd64` & `arm64`, SHA-256 verified)
+- ⬆️ Upgraded bundled **UniFi Matter Controller** from `1.0.2` to `1.0.3` (`amd64` & `arm64`, SHA-256 verified)
+- ⬆️ Upgraded bundled **Eclipse Temurin 25 JRE** from `25.0.0.0.0+36-0` to `25.0.5.1.0+2-0` (`amd64` & `arm64`, SHA-256 verified, required by UniFi Network `11.1.61`)
+
+## 🛡️ Security
+
+- 🛡️ Upgraded Debian Trixie OpenSSL packages (`openssl`, `openssl-provider-legacy`, `libssl3t64` from `3.5.7-1~deb13u3` to `3.5.10-1~deb13u1`) inside the UniFi OS rootfs, remediating HIGH `CVE-2026-124709` and `CVE-2026-107494`
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_f569cd81b9`, Verdict: CLEAN]
+
 ## [6.0.21-5] - 2026-11-29 (Early Access Target)
 
 ## What’s changed

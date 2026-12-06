@@ -81,6 +81,35 @@ def test_daikin_actuator_feedback():
     assert executed_switches["s10s"] is True
 
 
+def test_daikin_interlock_configurable_lockout_cap_and_eco_reader():
+    from integrations.daikin_altherma.reader import read_room_climate
+
+    # Default hardware safety cap is 300m (5h)
+    cmd_ok = DaikinInterlock.resolve_command("forced_off", current_continuous_lockout_mins=240.0)
+    assert cmd_ok.effective_mode == "forced_off"
+    assert cmd_ok.s11s_relay_on is True
+
+    cmd_cap = DaikinInterlock.resolve_command("forced_off", current_continuous_lockout_mins=300.0)
+    assert cmd_cap.effective_mode == "normal"
+    assert cmd_cap.downgrade_reason is not None and "300m" in cmd_cap.downgrade_reason
+
+    # Custom tighter cap (e.g. 180m) is respected
+    cmd_custom = DaikinInterlock.resolve_command(
+        "forced_off", current_continuous_lockout_mins=180.0, max_continuous_lockout_mins=180.0
+    )
+    assert cmd_custom.effective_mode == "normal"
+
+    # DaikinReader reads Eco preset entity
+    clim = read_room_climate({
+        "climate.woonkamer_climate_daikin": {"state": "heat", "attributes": {"current_temperature": 20.1}},
+        "climate.hc_room_room_heating": {"state": "heat", "attributes": {"temperature": 20.5}},
+        "number.hc_mode_preset_heating_eco": {"state": "19.0"},
+    })
+    assert clim.room_temp_c == 20.1
+    assert clim.setpoint_c == 20.5
+    assert clim.eco_temp_c == 19.0
+
+
 def test_daikin_reader_space_heating_enabled():
     """Verify circuit enable multi-entity rule."""
     from integrations.daikin_altherma.reader import DaikinReader
