@@ -4,6 +4,23 @@ All notable changes to the Hermes Agent Home Assistant add-on are documented her
 
 The format follows the spirit of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions match the add-on `version` in `config.yaml`.
 
+## [2.9.3] - 2026-12-13
+
+## What’s changed
+
+## 🐛 Bug fixes
+
+- 🐛 Ported upstream `WolframRavenwolf/hermes-ha-addon` `v1.3.15` (`95ae280`): `source-channel.py` now fetches the matching Stable release tag alongside the commit so `hermes --version` reports the exact release (e.g. `v1.0.3`) without ever force-moving existing tags
+
+## 🛡️ Security
+
+- 🛡️ Upgraded pinned Node.js from `26.14.0` to `26.15.0` and Go toolchain from `1.27.4` to `1.27.5` (SHA-256 verified for `amd64` and `arm64`)
+- 🛡️ Expanded non-admin (`role=user`) dashboard deny-list in `dashboard-launcher.py` for new Hermes `v1.0.3` endpoints (`/api/peer`, `/api/relay`, `/api/pool/claim`, `/api/messaging/relay`) with unit test coverage
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: `rev_5834592f9d`, Verdict: CLEAN]
+
 ## [2.9.2] - 2026-12-06
 
 ## What’s changed

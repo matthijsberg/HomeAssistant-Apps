@@ -1,9 +1,9 @@
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm AS gitleaks-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS gitleaks-builder
 ARG TARGETARCH
 RUN mkdir -p /out && git clone --branch v8.30.1 --depth 1 https://github.com/gitleaks/gitleaks.git /src \
     && cd /src \
     && go get \
-        github.com/klauspost/compress@v1.18.7 \
+        github.com/klauspost/compress@v1.20.2 \
         golang.org/x/crypto@latest \
         golang.org/x/sys@latest \
         golang.org/x/text@latest \
@@ -25,7 +25,6 @@ ENV PATH="/opt/venv/bin:$PATH"
 # Install system dependencies and static analysis tools
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     python3 \
-    python3-pip \
     python3-venv \
     git \
     curl \
@@ -37,7 +36,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     shellcheck \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy Gitleaks v8.30.1 built from source with Go 1.27.4 + patched Go modules
+# Copy Gitleaks v8.30.1 built from source with Go 1.27.5 + patched Go modules
 COPY --from=gitleaks-builder /out/gitleaks /usr/local/bin/gitleaks
 RUN chmod +x /usr/local/bin/gitleaks
 
@@ -53,7 +52,8 @@ RUN python3 -m venv /opt/venv
 WORKDIR /opt/mantis-security-agent
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip setuptools \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir -r requirements.txt \
+    && pip uninstall -y pip
 
 # Copy application source code
 COPY . /opt/mantis-security-agent/

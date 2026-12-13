@@ -2,6 +2,19 @@
 
 All notable changes to **KiCad Headless MCP** follow Semantic Versioning.
 
+## [0.2.3] - 2026-12-13
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Upgraded `uvicorn[standard]` from `0.55.0` to `0.56.0` (consolidates Dependabot PR #26, verified via `uv pip compile` and full pytest suite)
+
+## 🧰 Maintenance
+
+- 🏷️ Synchronized package `__version__`, `pyproject.toml`, and `config.yaml` to `0.2.3`
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: `rev_5834592f9d`, Verdict: CLEAN]
+
 ## [0.2.2] - 2026-12-06
 
 ## What’s changed

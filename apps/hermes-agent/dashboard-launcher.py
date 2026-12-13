@@ -63,6 +63,10 @@ _USER_DENY_PREFIXES = (
     "/api/webapp-access",
     "/api/webapp/window-ticket",
     "/api/actions",
+    "/api/peer",
+    "/api/relay",
+    "/api/pool/claim",
+    "/api/messaging/relay",
     "/webapp",
     "/api/profiles/import",
 )

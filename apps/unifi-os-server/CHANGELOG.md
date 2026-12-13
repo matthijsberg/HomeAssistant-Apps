@@ -1,5 +1,21 @@
 # Changelog
 
+## [6.0.24-0] - 2026-12-13 (Early Access Target)
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Upgraded target **UniFi OS Server** installer from `6.0.21` to `6.0.24` (`amd64` & `arm64`, SHA-256 verified) while preserving bundled **UniFi Network `11.1.61-38169-1`**, **UniFi Matter Controller `1.0.3`**, **UniFi InnerSpace `1.4.3`**, and **Eclipse Temurin 25 JRE `25.0.5.1.0+2-0`**
+
+## 🛡️ Security
+
+- 🛡️ Upgraded Debian Trixie D-Bus packages (`dbus`, `dbus-bin`, `dbus-daemon`, `dbus-session-bus-common`, `dbus-system-bus-common`, `libdbus-1-3` to `1.16.6-0+deb13u1`) inside the UniFi OS rootfs, remediating all 6 HIGH `CVE-2026-143951` alerts
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: `rev_5834592f9d`, Verdict: CLEAN]
+
 ## [6.0.21-6] - 2026-12-06 (Early Access Target)
 
 ## What’s changed

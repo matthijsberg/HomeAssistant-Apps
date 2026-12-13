@@ -8,7 +8,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HF_HOME=/data/hf
 
 # Install system dependencies and GPG
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
     gnupg \
@@ -39,7 +39,8 @@ RUN pip install --no-cache-dir \
     fastapi \
     "uvicorn[standard]" \
     pydantic \
-    sentencepiece
+    sentencepiece \
+    && pip install --no-cache-dir --upgrade --ignore-installed setuptools wheel
 
 # Create persistent storage dir and app directory
 RUN mkdir -p /data/hf /usr/src/app

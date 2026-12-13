@@ -2,6 +2,24 @@
 
 All notable changes to the Mantis Security Agent are documented in this file.
 
+## [1.1.10] - 2026-12-13
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Consolidated Dependabot PR #26 updates (verified via `uv pip compile` on Python 3.11 + full pytest suite): `uvicorn==0.56.0` and `semgrep==1.189.0`
+- ⬆️ Upgraded Gitleaks source builder toolchain to `golang:1.27.5-bookworm`
+
+## 🛡️ Security
+
+- 🛡️ Upgraded `github.com/klauspost/compress` from `v1.18.7` to `v1.20.2` in the Gitleaks source build, remediating HIGH `CVE-2026-116591`
+- 🛡️ Removed unused build-only `python3-pip` apt package and uninstalled `pip` from `/opt/venv` after dependency installation, removing the vendored `pip/_vendor/bom.cdx.json` `setuptools@70.3.0` (`CVE-2025-47273`) metadata from the runtime image
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: `rev_5834592f9d`, Verdict: CLEAN]
+
 ## [1.1.9] - 2026-12-06
 
 ## What’s changed

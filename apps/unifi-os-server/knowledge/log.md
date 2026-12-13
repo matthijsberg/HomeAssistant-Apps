@@ -57,3 +57,9 @@
   - Diff Snapshot: `diff:b5f2edaf6a99`
   - Reviewer: Mantis Security Agent (`gemini-4-argon`)
   - Verdict: **CLEAN** (0 CWE findings, 0 secrets; live HAOS build + `/api/system` HTTP 200 verified).
+
+- **2026-12-13T10:25:00Z** — `rev_5834592f9d`
+  - Target: `apps/unifi-os-server/` (v6.0.24-0: UniFi OS Server `6.0.24` installer for `amd64` & `arm64` SHA-256 verified + Debian Trixie D-Bus `1.16.6-0+deb13u1` upgrade remediating HIGH `CVE-2026-143951`)
+  - Diff Snapshot: `diff:2bf9981239a5`
+  - Reviewer: Mantis Security Agent
+  - Verdict: **CLEAN** (0 CWE findings, 0 secrets).

@@ -5,6 +5,21 @@ All notable changes to the `Langfuse` Home Assistant Add-on will be documented i
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.97.0] - 2026-12-13
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Update Langfuse upstream web and worker to `v4.97.0` (latest published multi-arch container image on GHCR/Docker Hub; includes `v4.95.0`–`v4.97.0` audit log exports, versioned MCP widgets, topic clustering fixes, and AI gateway improvements; `v4.98.0` container images are not yet published upstream)
+- ⬆️ Update SeaweedFS to `v4.57` (`chrislusf/seaweedfs:4.57`)
+- ⬆️ Upgrade `golang-migrate` source builder to `golang:1.27.5-trixie`
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: `rev_5834592f9d`, Verdict: CLEAN]
+- 🏷️ Synchronized `Dockerfile`, `build.yaml`, and `config.yaml` to `v4.97.0`
+
 ## [4.94.0] - 2026-12-06
 
 ## What’s changed

@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.22] - 2026-12-13
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Update Ollama upstream inference engine to `v0.40.22` (thinking levels for Qwen4, EmbeddingGemma 2 token budget fix, malformed registry response crash fix, and updated `llama.cpp`)
+
+## 🧰 Maintenance
+
+- 🏷️ Synchronized `config.yaml`, `build.yaml`, `Dockerfile`, `pyproject.toml`, `uv.lock`, `run.sh`, `index.html`, and unit tests to `v0.40.22`
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: `rev_5834592f9d`, Verdict: CLEAN]
+
 ## [0.40.21] - 2026-12-04
 
 ## What’s changed

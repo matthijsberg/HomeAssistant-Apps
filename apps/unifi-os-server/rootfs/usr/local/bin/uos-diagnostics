@@ -9,7 +9,7 @@ echo "=== UniFi OS Server Health & Diagnostics ==="
 echo "Date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 echo "Host Architecture: $(uname -m)"
 echo "App Model: ${APP_MODEL:-UOSSERVER}"
-echo "App Version: ${APP_VERSION:-6.0.21}"
+echo "App Version: ${APP_VERSION:-6.0.24}"
 echo ""
 
 echo "--- 1. Service Supervision Status ---"

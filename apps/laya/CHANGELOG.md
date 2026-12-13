@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-13
+
+## What’s changed
+
+## 🛡️ Security
+
+- 🛡️ Added `apt-get upgrade -y` during Ubuntu 24.04 image build to patch `libc6`/`libc-bin` (`2.39-0ubuntu8.13`, remediating HIGH `CVE-2026-136270`)
+- 🛡️ Upgraded Python packaging tooling (`setuptools`, `wheel`) via `--ignore-installed` during build to remediate HIGH `CVE-2025-47273` (`setuptools`), `CVE-2026-24049` (`wheel`), and `CVE-2026-23949` (`jaraco.context`)
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: `rev_5834592f9d`, Verdict: CLEAN]
+
 ## [2.0.0] - 2026-10-02
 
 ### Added

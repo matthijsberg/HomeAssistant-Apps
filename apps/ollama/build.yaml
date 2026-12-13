@@ -1,6 +1,6 @@
 build_from:
-  amd64: "ollama/ollama:0.40.21"
-  aarch64: "ollama/ollama:0.40.21"
+  amd64: "ollama/ollama:0.40.22"
+  aarch64: "ollama/ollama:0.40.22"
 args:
-  OLLAMA_VERSION: "0.40.21"
+  OLLAMA_VERSION: "0.40.22"
   BASHIO_VERSION: "v0.20.0"

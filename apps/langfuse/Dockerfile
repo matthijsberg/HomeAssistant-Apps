@@ -1,10 +1,10 @@
 ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-debian:trixie
-FROM ghcr.io/langfuse/langfuse:4.94.0 AS langfuse-web-source
-FROM ghcr.io/langfuse/langfuse-worker:4.94.0 AS langfuse-worker-source
-FROM chrislusf/seaweedfs:4.56 AS seaweedfs-source
+FROM ghcr.io/langfuse/langfuse:4.97.0 AS langfuse-web-source
+FROM ghcr.io/langfuse/langfuse-worker:4.97.0 AS langfuse-worker-source
+FROM chrislusf/seaweedfs:4.57 AS seaweedfs-source
 FROM clickhouse/clickhouse-server:26.3-alpine AS clickhouse-source
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie AS migrate-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie AS migrate-builder
 ARG TARGETARCH
 RUN mkdir -p /out && git clone --branch v4.20.1 --depth 1 https://github.com/golang-migrate/migrate.git /src \
     && cd /src \
@@ -43,7 +43,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && ln -s /usr/lib/postgresql/16/bin/* /usr/local/bin/ \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Copy golang-migrate CLI (built from source with Go 1.27.4, clickhouse + file drivers only)
+# Copy golang-migrate CLI (built from source with Go 1.27.5, clickhouse + file drivers only)
 COPY --from=migrate-builder /out/migrate /usr/local/bin/migrate
 RUN chmod +x /usr/local/bin/migrate
 

@@ -542,12 +542,53 @@ def test_ha_user_sync_standalone_idempotent_and_fail_closed(tmp_path):
     ("POST", "/api/desktop-plugins/reconcile", b"", False),
     ("POST", "/api/actions/run", b"", False),
     ("POST", "/api/gateway/migrate", b"", False),
+    ("GET", "/api/peer/p/matthijs/sessions", b"", False),
+    ("POST", "/api/relay/conn-1/api/status", b"", False),
+    ("POST", "/api/pool/claim", b"", False),
+    ("GET", "/api/messaging/relay", b"", False),
     ("POST", "/api/webapp/socket-ticket", b"socket=host-terminal", False),
+    ("POST", "/api/webapp/socket-ticket", b"socket=relay", False),
     ("POST", "/api/webapp/socket-ticket", b"", False),
     ("POST", "/api/webapp/socket-ticket", b"socket=gateway", True),
 ])
 def test_non_admin_dashboard_policy_v023_routes(method, path, query, allowed):
     assert dashboard_launcher.user_may_access(method, path, "charlotte", query) is allowed
+
+
+def test_source_channel_fetch_release_tag_fetches_and_never_moves_existing(tmp_path):
+    from types import SimpleNamespace
+
+    sc = _load("source_channel_tag_mod", "source-channel.py")
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    source = tmp_path / "source"
+    subprocess.run(["git", "init", "--bare", "-q", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True)
+    for cmd in (
+        ["git", "config", "user.email", "test@example.com"],
+        ["git", "config", "user.name", "Test"],
+    ):
+        subprocess.run(cmd, cwd=work, check=True)
+    (work / "a.txt").write_text("v1\n")
+    subprocess.run(["git", "add", "."], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "c1"], cwd=work, check=True)
+    c1 = sc.git(work, "rev-parse", "HEAD")
+    (work / "a.txt").write_text("v2\n")
+    subprocess.run(["git", "add", "."], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "c2"], cwd=work, check=True)
+    c2 = sc.git(work, "rev-parse", "HEAD")
+    subprocess.run(["git", "tag", "-a", "v1.0.3", "-m", "v1.0.3", c2], cwd=work, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "HEAD", "refs/tags/v1.0.3"], cwd=work, check=True)
+
+    subprocess.run(["git", "clone", "-q", "--no-tags", str(origin), str(source)], check=True)
+    target = SimpleNamespace(commit=c2, version="1.0.3")
+    sc.fetch_release_tag(source, "stable", target)
+    assert sc.git(source, "rev-parse", "refs/tags/v1.0.3^{commit}") == c2
+
+    # Existing tag pointing elsewhere must never be force-moved.
+    subprocess.run(["git", "tag", "-f", "v1.0.3", c1], cwd=source, check=True)
+    sc.fetch_release_tag(source, "stable", target)
+    assert sc.git(source, "rev-parse", "refs/tags/v1.0.3^{commit}") == c1
 
 
 def test_configure_dashboard_ui_classic_webapp_and_fallback(tmp_path):

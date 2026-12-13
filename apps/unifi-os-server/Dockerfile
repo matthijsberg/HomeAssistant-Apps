@@ -2,10 +2,10 @@ ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-debian:trixie
 FROM ${BUILD_FROM} AS extractor
 
 ARG TARGETARCH
-ARG INSTALLER_URL_AMD64="https://fw-download.ubnt.com/data/unifi-os-server/37c2-linux-x64-6.0.21-f1a1e11d-30fa-4687-94b1-07229690ad6a.21-x64"
-ARG INSTALLER_SHA256_AMD64="f918d5dd015dcda4fcbb1cee5f48a8a029a2bc5d885ed3114cd9b983c71995a7"
-ARG INSTALLER_URL_ARM64="https://fw-download.ubnt.com/data/unifi-os-server/b5e4-linux-arm64-6.0.21-d1ffae05-9398-40a9-bfdf-28cba938ac98.21-arm64"
-ARG INSTALLER_SHA256_ARM64="dee51de9ba1e4a4204c3b0e6a09ecefbc2fcd92959615c8797f517dd285ed057"
+ARG INSTALLER_URL_AMD64="https://fw-download.ubnt.com/data/unifi-os-server/e092-linux-x64-6.0.24-505c8a4f-4ea0-58f5-8d6b-51c934151388.24-x64"
+ARG INSTALLER_SHA256_AMD64="521b5ba4c627ad8a67e847a7bc935927db98892c2f93188a8f88f803df1cbcd4"
+ARG INSTALLER_URL_ARM64="https://fw-download.ubnt.com/data/unifi-os-server/35c8-linux-arm64-6.0.24-9879694c-4a03-5aaf-97fd-5882a7b19704.24-arm64"
+ARG INSTALLER_SHA256_ARM64="4326751100c0183d9e6703d6f16db752673a7ce5af2e0472b970e153a5f5b829"
 ARG MATTER_URL_AMD64="https://fw-download.ubnt.com/data/unifi-matter-controller/d60e-uos-deb13-amd64-1.0.3-947bcc79-8f91-5e3b-af36-0c5ba09f14ab.deb"
 ARG MATTER_SHA256_AMD64="e13e0ec75340a0bcb56b900c55663382411915c57a89449677a1e1eb11b19186"
 ARG MATTER_URL_ARM64="https://fw-download.ubnt.com/data/unifi-matter-controller/eb62-uos-deb13-arm64-1.0.3-120f89db-e92f-5bb4-87ef-31831a040fba.deb"
@@ -88,7 +88,8 @@ RUN if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
         libkrb5support0 libkrb5-3 libk5crypto3 libgssapi-krb5-2 \
         passwd login.defs libc6 libc-bin libc-l10n locales \
         libnghttp2-14 libfreetype6 patch \
-        openssl openssl-provider-legacy libssl3t64 && \
+        openssl openssl-provider-legacy libssl3t64 \
+        dbus dbus-bin dbus-daemon dbus-session-bus-common dbus-system-bus-common libdbus-1-3 && \
     rm -rf /rootfs/var/lib/apt/lists/* /rootfs/etc/resolv.conf && \
     mv /rootfs/tmp/015-ubnt-dpkg-status.bak /rootfs/etc/dpkg/dpkg.cfg.d/015-ubnt-dpkg-status && \
     mv /rootfs/tmp/020-ubnt-dpkg-cache.bak /rootfs/etc/dpkg/dpkg.cfg.d/020-ubnt-dpkg-cache && \
@@ -106,11 +107,11 @@ LABEL org.opencontainers.image.title="UniFi OS - Early Access"
 LABEL org.opencontainers.image.description="Self-hosted UniFi OS Server 6+ & UniFi Network controller for Home Assistant OS"
 LABEL org.opencontainers.image.source="https://github.com/matthijsberg/HomeAssistant-Apps"
 
-ENV UOS_SERVER_VERSION="6.0.21" \
+ENV UOS_SERVER_VERSION="6.0.24" \
     UNIFI_NETWORK_VERSION="11.1.61-38169-1" \
     UNIFI_INNERSPACE_VERSION="1.4.3" \
     UNIFI_MATTER_VERSION="1.0.3" \
-    APP_VERSION="6.0.21" \
+    APP_VERSION="6.0.24" \
     APP_MODEL="UOSSERVER" \
     PRODUCT_NAME="UniFi OS Server" \
     DEBIAN_FRONTEND="noninteractive"

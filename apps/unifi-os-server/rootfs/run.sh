@@ -232,7 +232,7 @@ else
     export FIRMWARE_PLATFORM="linux-arm64"
 fi
 
-export APP_VERSION="6.0.21"
+export APP_VERSION="6.0.24"
 export APP_MODEL="UOSSERVER"
 export PRODUCT_NAME="UniFi OS Server"
 
