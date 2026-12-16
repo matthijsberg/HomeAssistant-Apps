@@ -1,6 +1,6 @@
 # Pinned exact versions (mcp<2 and fastmcp<4 per Seeed-Studio/kicad-mcp-server contract)
 mcp[cli]==1.30.0
-fastmcp==3.4.13
+fastmcp==3.4.15
 uvicorn[standard]==0.56.0
 starlette==1.10.0
 pydantic==2.14.4
