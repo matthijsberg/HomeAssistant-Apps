@@ -1,0 +1,49 @@
+configuration:
+  primary_engine:
+    name: "Primary Search Engine"
+    description: "Default search engine used for /search queries. Select 'all_enabled' to combine all toggled-on engines simultaneously."
+  auto_fallback_enabled:
+    name: "Automatic Fallback on CAPTCHA / Empty Results"
+    description: "Automatically retry on fallback engines when the primary engine returns 0 results, times out, or hits a CAPTCHA."
+  fallback_engines:
+    name: "Fallback Engines (ordered CSV)"
+    description: "Comma-separated list of enabled engines tried in order when the primary engine fails (e.g. duckduckgo,bing)."
+  enable_google:
+    name: "Enable Google"
+    description: "Enable Google Search engine in SearXNG."
+  enable_duckduckgo:
+    name: "Enable DuckDuckGo"
+    description: "Enable DuckDuckGo Search engine in SearXNG."
+  enable_bing:
+    name: "Enable Bing"
+    description: "Enable Bing Search engine in SearXNG."
+  enable_brave:
+    name: "Enable Brave Search"
+    description: "Enable Brave Search engine in SearXNG."
+  enable_startpage:
+    name: "Enable Startpage"
+    description: "Enable Startpage Search engine in SearXNG."
+  enable_qwant:
+    name: "Enable Qwant"
+    description: "Enable Qwant Search engine in SearXNG."
+  enable_wikipedia:
+    name: "Enable Wikipedia"
+    description: "Enable Wikipedia engine in SearXNG."
+  default_language:
+    name: "Default Language / Region"
+    description: "Default SearXNG search language (e.g. nl-NL, en-US, auto)."
+  safe_search:
+    name: "Safe Search"
+    description: "Filter level: 0 = Off, 1 = Moderate, 2 = Strict."
+  search_timeout_seconds:
+    name: "Search Timeout (seconds)"
+    description: "Maximum time per upstream search attempt before falling back."
+  extract_timeout_seconds:
+    name: "Web Extract Timeout (seconds)"
+    description: "Maximum time per direct HTTP page fetch on /extract."
+  extract_max_bytes:
+    name: "Max Extract Download Size (bytes)"
+    description: "Maximum response body size accepted by /extract (default 10 MB)."
+  log_level:
+    name: "Log Level"
+    description: "Gateway logging verbosity."
