@@ -2,6 +2,23 @@
 
 All notable changes to **KiCad Headless MCP** follow Semantic Versioning.
 
+## [0.2.4] - 2026-12-20
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Upgraded `fastmcp` (`3.4.13` ➔ `3.4.16`), `uvicorn[standard]` (`0.56.0` ➔ `0.58.0`), and `PyYAML` (`6.0.4` ➔ `6.0.5`), consolidating Dependabot PR #28 (verified via `uv pip compile` and full unit test suite)
+
+## 🛡️ Security
+
+- 🛡️ Includes `PyYAML 6.0.5` base60 integer parsing limit (`CVE-2026-142207`) and `fastmcp 3.4.14`–`3.4.16` security fixes (OpenAPI path-slash & object-argument validation, authenticated proxy token isolation, loopback Host/Origin guard)
+
+## 🧰 Maintenance
+
+- 🏷️ Synchronized package `__version__`, `pyproject.toml`, and `config.yaml` to `0.2.4`
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_7edddb49ae`, Verdict: CLEAN]
+
 ## [0.2.3] - 2026-12-13
 
 ## What’s changed

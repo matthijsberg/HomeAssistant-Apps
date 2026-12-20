@@ -5,6 +5,25 @@ All notable changes to the `Langfuse` Home Assistant Add-on will be documented i
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.101.0] - 2026-12-20
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Update Langfuse upstream web and worker from `v4.97.0` to `v4.101.0` (multi-arch `amd64`/`arm64`; includes `v4.98.0`–`v4.101.0` dashboard threshold coloring, custom topic facets, RBAC ContextResolver & ClickHouse query fixes)
+- ⬆️ Update SeaweedFS from `v4.57` to `v4.58` (`chrislusf/seaweedfs:4.58`)
+
+## 🛡️ Security
+
+- 🛡️ Patches the Node.js 26 `JSON.parse` vulnerability (`Node 26.15.1`) and query AST literal SQL-injection hardening shipped in Langfuse `v4.98.0`–`v4.101.0`
+- 🛡️ Removed unused `/usr/bin/tempio` Go 1.26.5 binary inherited from the Debian base image, permanently eliminating all base-image `tempio` Go stdlib CVEs (`CVE-2026-97044`, `CVE-2026-97047`, `CVE-2026-97048`, `CVE-2026-97049`, `CVE-2026-97053`)
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_7edddb49ae`, Verdict: CLEAN]
+- 🏷️ Synchronized `Dockerfile`, `build.yaml`, and `config.yaml` to `v4.101.0`
+
 ## [4.97.0] - 2026-12-13
 
 ## What’s changed

@@ -1,7 +1,7 @@
 ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-debian:trixie
-FROM ghcr.io/langfuse/langfuse:4.97.0 AS langfuse-web-source
-FROM ghcr.io/langfuse/langfuse-worker:4.97.0 AS langfuse-worker-source
-FROM chrislusf/seaweedfs:4.57 AS seaweedfs-source
+FROM ghcr.io/langfuse/langfuse:4.101.0 AS langfuse-web-source
+FROM ghcr.io/langfuse/langfuse-worker:4.101.0 AS langfuse-worker-source
+FROM chrislusf/seaweedfs:4.58 AS seaweedfs-source
 FROM clickhouse/clickhouse-server:26.3-alpine AS clickhouse-source
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie AS migrate-builder
@@ -41,6 +41,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     postgresql-contrib-16 \
     && ln -s /usr/sbin/gosu /usr/local/bin/su-exec \
     && ln -s /usr/lib/postgresql/16/bin/* /usr/local/bin/ \
+    && rm -f /usr/bin/tempio \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Copy golang-migrate CLI (built from source with Go 1.27.5, clickhouse + file drivers only)

@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.25] - 2026-12-20
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Update Ollama upstream inference engine from `v0.40.22` to `v0.40.25` (multi-arch `amd64`/`arm64`; adds `Nemotron 3.5 Decision 8B`, `Clef 2`, `MolmoWeb2`, `llama.cpp` b13494, and headless Linux signin improvements)
+
+## 🛡️ Security
+
+- 🛡️ Remediated all 7 HIGH Go stdlib & `golang.org/x/net` CVEs in `/usr/bin/ollama` (`CVE-2026-97044`, `CVE-2026-97047`, `CVE-2026-97048`, `CVE-2026-97049`, `CVE-2026-97053`) via upstream Go `1.26.12` + `golang.org/x/net v0.64.0` build
+
+## 🧰 Maintenance
+
+- 🏷️ Synchronized `config.yaml`, `build.yaml`, `Dockerfile`, `pyproject.toml`, `uv.lock`, `run.sh`, `index.html`, and unit tests to `v0.40.25`
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_7edddb49ae`, Verdict: CLEAN]
+
 ## [0.40.22] - 2026-12-13
 
 ## What’s changed

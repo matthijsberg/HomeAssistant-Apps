@@ -4,6 +4,20 @@ All notable changes to the Hermes Agent Home Assistant add-on are documented her
 
 The format follows the spirit of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions match the add-on `version` in `config.yaml`.
 
+## [2.9.4] - 2026-12-20
+
+## What’s changed
+
+## 🛡️ Security
+
+- 🛡️ Upgraded pinned Node.js from `26.15.0` to `26.15.1` (SHA-256 verified for `amd64` and `arm64`, matching Hermes `v1.0.8` `pm/lock.json` and patching the Node.js 26 `JSON.parse` vulnerability)
+- 🛡️ Removed unused `/usr/bin/tempio` Go 1.26.5 binary inherited from the Debian base image, permanently eliminating all base-image `tempio` Go stdlib CVEs (`CVE-2026-97044`, `CVE-2026-97047`, `CVE-2026-97048`, `CVE-2026-97049`, `CVE-2026-97053`)
+- 🛡️ Expanded non-admin (`role=user`) dashboard deny-list in `dashboard-launcher.py` for Hermes `v1.0.8` endpoints (`/api/cloud`, `/api/pairing`, `/api/webhooks`) with unit test coverage
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_7edddb49ae`, Verdict: CLEAN]
+
 ## [2.9.3] - 2026-12-13
 
 ## What’s changed

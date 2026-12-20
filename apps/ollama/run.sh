@@ -1,6 +1,6 @@
 #!/usr/bin/env bashio
 
-ADDON_VER=$(bashio::addon.version 2>/dev/null || echo "0.40.22")
+ADDON_VER=$(bashio::addon.version 2>/dev/null || echo "0.40.25")
 bashio::log.info "Starting Ollama (Vulkan) Add-on v${ADDON_VER}..."
 
 # --- Software Versions ---

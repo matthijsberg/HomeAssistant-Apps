@@ -1,4 +1,4 @@
-FROM ollama/ollama:0.40.22
+FROM ollama/ollama:0.40.25
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

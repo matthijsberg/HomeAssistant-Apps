@@ -1,6 +1,6 @@
 name: "Laya Router"
 description: "Local sub-50ms System 1 decision engine, fast-path domotica controller, and OpenAI conversation bridge for Home Assistant"
-version: "2.0.1"
+version: "2.0.2"
 slug: "laya"
 url: "https://github.com/matthijsberg/HomeAssistant-Apps/tree/main/apps/laya"
 arch:

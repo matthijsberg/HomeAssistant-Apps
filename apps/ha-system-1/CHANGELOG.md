@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] - 2026-12-20
+
+## What’s changed
+
+## 🛡️ Security
+
+- 🛡️ Purge stale `torch`-installed `setuptools` (`78.1.0`) and vendored `wheel` (`0.45.1`) / `jaraco.context` (`5.3.0`) directories from `/usr/local/lib/python3.12/dist-packages/` before reinstalling latest `setuptools` and `wheel`, cleanly resolving `CVE-2025-47273`, `CVE-2026-24049`, and `CVE-2026-23949` in Trivy image scans
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_7edddb49ae`, Verdict: CLEAN]
+
 ## [0.1.6] - 2026-12-13
 
 ## What’s changed

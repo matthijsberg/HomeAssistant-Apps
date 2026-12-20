@@ -39,6 +39,10 @@ RUN pip install --no-cache-dir \
     fastapi \
     "uvicorn[standard]" \
     pydantic \
+    && rm -rf /usr/local/lib/python3.12/dist-packages/setuptools* \
+        /usr/local/lib/python3.12/dist-packages/wheel* \
+        /usr/local/lib/python3.12/dist-packages/pkg_resources* \
+        /usr/local/lib/python3.12/dist-packages/_distutils_hack* \
     && pip install --no-cache-dir --upgrade --ignore-installed setuptools wheel
 
 # Create persistent storage dir and app directory

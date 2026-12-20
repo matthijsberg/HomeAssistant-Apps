@@ -67,6 +67,9 @@ _USER_DENY_PREFIXES = (
     "/api/relay",
     "/api/pool/claim",
     "/api/messaging/relay",
+    "/api/cloud",
+    "/api/pairing",
+    "/api/webhooks",
     "/webapp",
     "/api/profiles/import",
 )
