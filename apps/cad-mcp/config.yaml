@@ -1,0 +1,65 @@
+name: "CAD Headless MCP"
+description: "Lightweight headless build123d (OpenCascade), VTK, bd_warehouse, augura & specify-core Streamable HTTP MCP server for AI-assisted functional/mechanical 3D CAD design, inspection, clearance & printability checks, STEP/STL/3MF/DXF/SVG export"
+version: "0.1.0"
+slug: "cad_mcp"
+init: false
+arch:
+  - amd64
+  - aarch64
+url: "https://github.com/matthijsberg/HomeAssistant-Apps/tree/main/apps/cad-mcp"
+panel_icon: "mdi:cube-outline"
+startup: services
+boot: auto
+host_network: false
+homeassistant_api: false
+privileged: []
+environment:
+  PYTHONUNBUFFERED: "1"
+ports:
+  8000/tcp: null
+ports_description:
+  8000/tcp: "Streamable HTTP MCP server (/mcp) & health endpoint (/health) — optional host exposure; internal HA Docker DNS (http://local-cad-mcp:8000/mcp or http://<repo-hash>-cad-mcp:8000/mcp) works without publishing a host port"
+map:
+  - share:rw
+  - all_addon_configs:rw
+options:
+  workspace_root: "/share/cad"
+  allowed_roots:
+    - "/share/cad"
+  allowed_read_roots:
+    - "/share/kicad"
+  path_aliases: []
+  library_path: ""
+  read_only: false
+  allow_imports: ""
+  disable_tool_groups: "drawing"
+  exec_timeout_seconds: 120
+  memory_limit_mb: 2048
+  cpu_limit_seconds: 0
+  max_sessions: 2
+  session_idle_timeout_seconds: 1800
+  allowed_hosts: []
+  bearer_token: ""
+  log_level: "info"
+schema:
+  workspace_root: "str"
+  allowed_roots:
+    - "str"
+  allowed_read_roots:
+    - "str"
+  path_aliases:
+    - from: "str"
+      to: "str"
+  library_path: "str?"
+  read_only: "bool"
+  allow_imports: "str?"
+  disable_tool_groups: "str?"
+  exec_timeout_seconds: "int(10,900)"
+  memory_limit_mb: "int(0,16384)"
+  cpu_limit_seconds: "int(0,3600)"
+  max_sessions: "int(1,8)"
+  session_idle_timeout_seconds: "int(60,86400)"
+  allowed_hosts:
+    - "str"
+  bearer_token: "password?"
+  log_level: "list(debug|info|warning|error)"

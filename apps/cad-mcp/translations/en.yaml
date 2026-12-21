@@ -1,0 +1,49 @@
+configuration:
+  workspace_root:
+    name: "Workspace Root"
+    description: "Default read/write directory for CAD models, exports, and scripts (relative paths resolve here)."
+  allowed_roots:
+    name: "Allowed Read/Write Roots"
+    description: "Strict list of directories the MCP server may read from and write to (e.g. /share/cad)."
+  allowed_read_roots:
+    name: "Allowed Read-Only Roots"
+    description: "Additional directories the MCP server may import from (e.g. /share/kicad for PCB STEP imports) without allowing writes, even if a parent directory is writable."
+  path_aliases:
+    name: "Path Aliases"
+    description: "Optional prefix mappings from MCP client paths (e.g. another add-on's /config/projects) to this container's mount paths."
+  library_path:
+    name: "Parametric Parts Library Path"
+    description: "Optional directory containing reusable build123d .py part definitions (must sit inside an allowed read root)."
+  read_only:
+    name: "Read-Only File Mode"
+    description: "When enabled, blocks all file exports and disk writes (both MCP export tools and build123d exporters inside execute()) while keeping in-memory modeling, inspection, validation, diffing, and preview renders active."
+  allow_imports:
+    name: "Extra Allowed Python Imports"
+    description: "Optional comma-separated extra Python modules allowed inside the execute() sandbox (e.g. scipy)."
+  disable_tool_groups:
+    name: "Disabled Tool Groups"
+    description: "Comma-separated optional upstream tool groups to hide (default: drawing)."
+  exec_timeout_seconds:
+    name: "Execution Timeout (seconds)"
+    description: "Maximum wall-clock runtime for each build123d execute() call."
+  memory_limit_mb:
+    name: "Worker Memory Limit (MB)"
+    description: "RLIMIT_DATA cap per CAD worker subprocess in MB (0 disables RLIMIT_DATA)."
+  cpu_limit_seconds:
+    name: "Worker Lifetime CPU Limit (seconds)"
+    description: "Cumulative RLIMIT_CPU cap across the entire lifetime of a persistent CAD worker subprocess (NOT per execute() call). Default 0 (disabled) relies on per-call exec_timeout_seconds so software VTK renders and multi-part sessions are not killed mid-session."
+  max_sessions:
+    name: "Maximum Isolated Sessions"
+    description: "Number of concurrent CAD worker subprocesses allowed via the Mcp-Cad-Session header (each session holds an OpenCascade kernel in RAM)."
+  session_idle_timeout_seconds:
+    name: "Session Idle Timeout (seconds)"
+    description: "Close idle per-handle CAD worker subprocesses after this many seconds to reclaim RAM."
+  allowed_hosts:
+    name: "Extra Allowed HTTP Host Headers"
+    description: "Optional extra Host headers allowed by MCP DNS-rebinding protection (in addition to localhost, local-cad-mcp, and the container's own Supervisor hostname)."
+  bearer_token:
+    name: "Bearer Auth Token"
+    description: "Optional static Bearer token for /mcp. Leave empty to auto-generate a persistent 256-bit token in /data/bearer_token.txt."
+  log_level:
+    name: "Log Level"
+    description: "Server logging verbosity."

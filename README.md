@@ -21,6 +21,7 @@ In Home Assistant:
 | **[Langfuse](apps/langfuse)** | `langfuse` | Self-hosted LLM observability, prompt management & evaluation (Langfuse v4 + ClickHouse). |
 | **[Mantis Security Agent](apps/mantis-security-agent)** | `mantis_security_agent` | Sandboxed AI code and configuration security auditing service with MCP interface. |
 | **[KiCad Headless MCP](apps/kicad-mcp)** | `kicad_mcp` | Lightweight headless KiCad 9 CLI & Streamable HTTP MCP server for AI-assisted schematic/PCB review, DRC/ERC, 2D/3D renders & fabrication exports. |
+| **[CAD Headless MCP](apps/cad-mcp)** | `cad_mcp` | Lightweight headless `build123d` (OpenCascade) & VTK Streamable HTTP MCP server for AI-assisted functional/mechanical 3D CAD design, inspection, clearance & printability checks, and STEP/STL/3MF exports. |
 | **[SearXNG Web Gateway](apps/searxng-web)** | `searxng_web` | Local SearXNG metasearch with configurable engine switches, Google CAPTCHA auto-fallback, and direct SSRF-safe HTTP/PDF-to-Markdown web extraction. |
 | **[Ollama](apps/ollama)** | `ollama` | Local LLM inference engine with hardware acceleration. |
 

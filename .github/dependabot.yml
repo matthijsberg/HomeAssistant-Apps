@@ -21,6 +21,7 @@ updates:
     directories:
       - "/apps/mantis-security-agent"
       - "/apps/kicad-mcp"
+      - "/apps/cad-mcp"
       - "/apps/searxng-web"
     schedule:
       interval: "weekly"
