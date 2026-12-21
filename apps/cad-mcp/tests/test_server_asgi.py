@@ -177,7 +177,18 @@ async def test_real_upstream_build123d_wiring_and_worker_enforcement(tmp_path: P
     from build123d_mcp.tools import _paths
 
     tool_names = {t.name for t in await b123d_server.mcp.list_tools()}
-    assert {"execute", "measure", "validate", "import_cad_file", "export", "cad_workspace_info"} <= tool_names
+    assert {
+        "execute",
+        "measure",
+        "validate",
+        "import_cad_file",
+        "export",
+        "cad_workspace_info",
+        "audit_fdm_printability",
+        "check_swept_interference",
+        "check_tolerance_stackup",
+        "run_mechanical_verification",
+    } <= tool_names
     assert "install_skill" not in tool_names
 
     # Verify explicit None limits on configured WorkerSession when 0
@@ -190,6 +201,102 @@ async def test_real_upstream_build123d_wiring_and_worker_enforcement(tmp_path: P
     )
     with pytest.raises(ValueError, match="Write access denied"):
         _paths.safe_output_path(str(kicad_dir / "board.step"))
+
+    # Verify the 4 verification tools are registered as non-blocking async coroutines
+    for v_name in (
+        "audit_fdm_printability",
+        "check_swept_interference",
+        "check_tolerance_stackup",
+        "run_mechanical_verification",
+    ):
+        reg_tool = b123d_server.mcp._tool_manager.get_tool(v_name)
+        assert reg_tool is not None and reg_tool.is_async is True, f"{v_name} must be async"
+
+    # Verify real MCP tool dispatch + path jailing for verification tools
+    import json
+
+    import build123d as b123d
+
+    sample_stl = cad_dir / "mcp_dispatch_box.stl"
+    b123d.export_stl(
+        b123d.Box(20, 20, 10, align=(b123d.Align.CENTER, b123d.Align.CENTER, b123d.Align.MIN)),
+        str(sample_stl),
+    )
+    mcp_out = await b123d_server.mcp.call_tool(
+        "audit_fdm_printability",
+        {"path": "mcp_dispatch_box.stl", "profile": "petg_hf"},
+    )
+    parsed_mcp = json.loads(mcp_out.content[0].text)
+    assert parsed_mcp["status"] == "pass", parsed_mcp
+
+    # Path jailing: outside allowed roots MUST be rejected before spawning verification worker
+    with pytest.raises(Exception) as exc1:
+        await b123d_server.mcp.call_tool(
+            "audit_fdm_printability",
+            {"path": "/etc/passwd", "profile": "petg_hf"},
+        )
+    assert "Read access denied" in str(exc1.value.__cause__ or exc1.value)
+    with pytest.raises(Exception) as exc2:
+        await b123d_server.mcp.call_tool(
+            "run_mechanical_verification",
+            {"parts": [{"path": "/etc/passwd"}]},
+        )
+    assert "Read access denied" in str(exc2.value.__cause__ or exc2.value)
+
+    # Regression OpenAI R3-04: Cancellation must NOT release the 2-worker verification cap early!
+    import asyncio
+    import threading
+    from unittest.mock import patch as mock_patch
+
+    started_events = [threading.Event(), threading.Event(), threading.Event()]
+    release_event = threading.Event()
+    active_lock = threading.Lock()
+    call_counter = 0
+    max_active = 0
+    current_active = 0
+
+    def _blocking_verify(op: str, payload: dict, timeout_s: float, mem_mb: int) -> dict:
+        nonlocal call_counter, max_active, current_active
+        with active_lock:
+            idx = call_counter
+            call_counter += 1
+            current_active += 1
+            if current_active > max_active:
+                max_active = current_active
+        started_events[idx].set()
+        release_event.wait(timeout=10.0)
+        with active_lock:
+            current_active -= 1
+        return {"gate": "fdm_printability", "status": "pass", "findings": [], "metrics": {}}
+
+    with mock_patch("cad_mcp_app.server.run_verification_op", side_effect=_blocking_verify):
+        t1 = asyncio.create_task(
+            b123d_server.mcp.call_tool("audit_fdm_printability", {"path": "mcp_dispatch_box.stl"})
+        )
+        t2 = asyncio.create_task(
+            b123d_server.mcp.call_tool("audit_fdm_printability", {"path": "mcp_dispatch_box.stl"})
+        )
+        await asyncio.to_thread(started_events[0].wait, 5.0)
+        await asyncio.to_thread(started_events[1].wait, 5.0)
+        assert started_events[0].is_set() and started_events[1].is_set()
+
+        # Cancel caller 1 while its worker thread is still blocked; start caller 3
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+
+        t3 = asyncio.create_task(
+            b123d_server.mcp.call_tool("audit_fdm_printability", {"path": "mcp_dispatch_box.stl"})
+        )
+        await asyncio.sleep(0.15)
+        # Worker 3 MUST NOT have started while workers 1 & 2 still hold both executor threads!
+        assert not started_events[2].is_set()
+        assert max_active == 2
+
+        release_event.set()
+        await asyncio.gather(t2, t3)
+        assert started_events[2].is_set()
+        assert max_active == 2
 
     # Verify real spawned WorkerSession enforces path policy via sitecustomize_hook.py,
     # including blocking direct build123d export_step / Mesher.write inside execute()!

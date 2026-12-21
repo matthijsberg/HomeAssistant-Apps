@@ -37,11 +37,16 @@ Both MCP file tools and `build123d` direct exporters/importers (`export_step`, `
 
 If a sibling add-on references files under a different mount prefix, configure `path_aliases` (for example `from: /config/projects`, `to: /addon_configs/local_hermes_agent/projects`) and add the target directory to `allowed_roots` or `allowed_read_roots`.
 
-## Scope & Verification Semantics (v0.1.0)
+## Deterministic Mechanical & FDM Verification Gates (v0.2.0)
 
-v0.1.0 provides parametric B-Rep modeling and upstream geometric inspection primitives (`measure`, `validate`, `clearance`, `align_check`, `cross_sections`, `find_holes`, `find_bosses`, `diff_step`, `augura` printability checks, and `bank_candidate` atomic write-and-reimport STEP validity promotion).
+In addition to upstream `build123d-mcp` modeling and B-Rep inspection primitives (`measure`, `validate`, `clearance`, `align_check`, `cross_sections`, `find_holes`, `find_bosses`, `diff_step`, `augura`, and `bank_candidate`), v0.2.0 provides four read-only deterministic verification tools executed in bounded subprocesses:
 
-Deterministic FDM manufacturing acceptance gates (all-layer `dz=0.20 mm` overhang and interior-ceiling bridge audits, general 3D minimum wall thickness, swept kinematic interference, and bore tolerance-stackup envelopes with material-specific profiles) are planned for a dedicated **v0.2.0** verification milestone.
+- **`audit_fdm_printability`:** Exact all-layer (`dz=0.20 mm` default, fails explicitly above `CAD_MCP_MAX_AUDIT_LAYERS=1500` rather than silently decimating) watertightness, body count, bed contact, floating islands, cantilevered overhang step-out/angle, anchored interior bridges/ceilings (classified separately from cantilevers using true support-to-support span), single-nozzle morphological opening survival (catches attached thin fins/necks; scales with `nozzle_mm`), exact hole-wall thickness, and sampled local wall thickness.
+  - Built-in profiles: `generic_fdm_04`, `pla`, `pla_matte`, `pla_cf`, `petg`, `petg_hf`, `tpu_68d`, `tpu_95a`, `asa`, `abs`.
+  - Optional `rules_path` (`dfm_rules.yaml`, bounded to 256 KiB) overrides `defaults` and/or `profiles.<name>`.
+- **`check_swept_interference`:** Discrete **sampled-pose** linear (`translate`) and rotational (`rotate`) interference & clearance audit (reports `pose_step_size` and notes discrete-pose limits). Uses exact OCCT B-Rep boolean `intersect` + `distance_to` per pose for STEP inputs (`occt_brep_sampled_poses`), or watertight containment + full edge-crossing + deterministic subdivided surface proximity with certified mesh covering radius (`max_edge / sqrt(3)`, plus STEP tessellation deflection in mixed inputs) for STL/3MF inputs (`trimesh_sampled_proximity`, warning on non-watertight meshes).
+- **`check_tolerance_stackup`:** Cylindrical bore fit stackup evaluating tightest (MMC), nominal, and loosest (LMC) diametral clearances against measured part OD and XY print tolerance.
+- **`run_mechanical_verification`:** Runs all configured part DFM audits, sampled-pose interference sweeps, and bore tolerance-stackup checks in one non-blocking async call (dedicated `ThreadPoolExecutor(max_workers=2)` via `loop.run_in_executor` -> isolated allowlisted-env subprocess) and returns a unified `pass / warn / fail` JSON gate report with prioritized `action_items`.
 
 ## Resource Tuning
 

@@ -5,6 +5,14 @@ bd-warehouse==0.4.0
 augura==0.1.8
 specify-core==0.1.18
 vtk==9.7.3
+trimesh==5.2.5
+shapely==2.2.0
+networkx==3.7
+rtree==1.4.1
+lxml==6.2.1
+numpy==2.5.5
+scipy==1.18.1
+PyYAML==6.0.5
 pydantic==2.14.4
 starlette==1.11.2
 uvicorn==0.58.0

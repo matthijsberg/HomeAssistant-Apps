@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0
+
+## What’s changed
+
+- 🔍 Added deterministic **FDM Printability & DFM Audit** MCP tool (`audit_fdm_printability`) powered by `trimesh==5.2.5` + `shapely==2.2.0` with 10 built-in material profiles (`generic_fdm_04`, `pla`, `pla_matte`, `pla_cf`, `petg`, `petg_hf`, `tpu_68d`, `tpu_95a`, `asa`, `abs`) and optional bounded `dfm_rules.yaml` overrides (watertightness, body count, bed contact, exact all-layer `dz=0.20 mm` floating islands, cantilevered overhang angle/step-out, anchored interior bridges/ceilings, single-nozzle mitre morphological opening survival scaled by `nozzle_mm`, exact hole-wall distance, and sampled local wall thickness).
+- 🔄 Added **Swept Interference & Clearance** MCP tool (`check_swept_interference`) supporting discrete sampled-pose linear (`translate`) and rotational (`rotate`) motion sweeps with exact OCCT B-Rep boolean intersections per pose for STEP assemblies (`occt_brep_sampled_poses`) and watertight containment + full edge-crossing + deterministic subdivided surface proximity with certified geometric covering radius (`max_edge / sqrt(3)`) for STL/3MF meshes (`trimesh_sampled_proximity`).
+- 📏 Added **Cylindrical Bore Tolerance-Stackup** MCP tool (`check_tolerance_stackup`) evaluating tightest (MMC), nominal, and loosest (LMC) diametral fits against measured part OD and XY print tolerance.
+- ✅ Added unified **Mechanical Verification Pipeline** MCP tool (`run_mechanical_verification`) orchestrating part DFM audits, sampled-pose interference sweeps, and bore stackup checks into a single `pass / warn / fail` JSON gate report with prioritized `action_items`.
+
+## 🛡️ Security
+
+- 🧱 Executed all v0.2.0 verification tools in bounded, allowlisted-env subprocesses (`cad_mcp_app.verify_runner`, excluding bearer & HA supervisor tokens) dispatched via a dedicated cancellation-safe `ThreadPoolExecutor(max_workers=2)` (`loop.run_in_executor`), with strict `WorkspacePathGuard.resolve_input()` path jailing, `.3mf` zip-bomb & file-size (`CAD_MCP_MAX_AUDIT_BYTES`), layer-count (`CAD_MCP_MAX_AUDIT_LAYERS`), triangle-count (`CAD_MCP_MAX_AUDIT_TRIANGLES`), batch-size, timeout, and fail-closed `RLIMIT_DATA` caps.
+
+## 🧰 Maintenance
+
+- 🧪 Expanded test suite to 34 unit, subprocess, and ASGI integration tests covering FDM printability (overhangs, anchored bridges vs cantilevers, interior ledges/cones, morphological fin erosion, nozzle scaling, float32 Z precision), sampled-pose interference (OCCT B-Rep, coincident/crossing meshes, certified geometric covering radius, mixed STEP+STL deflection), cylindrical bore stackup, path jailing, and cancellation-safe concurrency caps.
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`cad-mcp` v0.2.0 release) [Job: rev_7651e24e01, Verdict: CLEAN]
+
 ## 0.1.0
 
 ## What’s changed

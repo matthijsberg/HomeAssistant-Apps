@@ -1,20 +1,25 @@
-# CAD Headless MCP — PRD & Architecture (v0.1.0)
+# CAD Headless MCP — PRD & Architecture (v0.2.0)
 
 ## 1. Objective
-Provide a lightweight, headless **build123d (OpenCascade) Mechanical CAD Streamable HTTP MCP Server** packaged as a generic, open-source Home Assistant App (`slug: cad_mcp`). Enables AI agents on Home Assistant OS (such as Hermes Agent) to build, measure, inspect, validate, clearance-check, diff, render, and export functional mechanical 3D parts (STEP, STL, 3MF, DXF, SVG) — including importing PCB STEP models produced by `kicad-mcp` — without running any desktop GUI or VNC server.
+Provide a lightweight, headless **build123d (OpenCascade) Mechanical CAD & Deterministic FDM Verification Streamable HTTP MCP Server** packaged as a generic, open-source Home Assistant App (`slug: cad_mcp`). Enables AI agents on Home Assistant OS (such as Hermes Agent) to build, measure, inspect, validate, DFM-audit, swept-interference check, tolerance-stackup verify, render, and export functional mechanical 3D parts (STEP, STL, 3MF, DXF, SVG) — including importing PCB STEP models produced by `kicad-mcp` — without running any desktop GUI or VNC server.
 
-## 2. Core Capabilities (v0.1.0 Foundation)
+## 2. Core Capabilities (v0.2.0)
 - **Upstream Engine (`pzfreo/build123d-mcp`):** Persistent OpenCascade (`build123d` + `cadquery-ocp-novtk`) sessions isolated in worker subprocesses with `execute()`, `execute_file()`, `measure()`, `validate()`, `clearance()`, `align_check()`, `cross_sections()`, `find_holes()`, `find_bosses()`, `find_countersinks()`, `inspect_features()`, `diff_step()`, `edit_feature()`, `render_view()` (headless VTK PNG + HLR SVG/DXF), `export()`, and `bank_candidate()` (atomic write-and-reimport STEP validity promotion).
-- **Pinned Companion Packages:** `build123d==0.13.0`, `bd-warehouse==0.4.0` (threads, fasteners, bearings, gears), `augura==0.1.8` (printability analysis), `specify-core==0.1.18` (STEP feature recognition & revision diffing), and `vtk==9.7.3`.
+- **Deterministic Mechanical & FDM Verification Suite (Isolated Subprocess):**
+  - `audit_fdm_printability`: Exact all-layer (`dz=0.20 mm` default, explicit layer-cap rejection above `CAD_MCP_MAX_AUDIT_LAYERS=1500`) watertightness, body count, bed contact, floating islands, cantilevered overhang angle/step-out, anchored interior bridges/ceilings (zero-free-edge closed ceiling + tight anchor-hull split), single-nozzle mitre morphological opening survival (scales with `nozzle_mm`), exact hole-wall distance, and sampled minimum local wall thickness across 10 built-in material profiles + bounded `dfm_rules.yaml`.
+  - `check_swept_interference`: Discrete sampled-pose linear (`translate`) and rotational (`rotate`) collision & clearance checks using exact OCCT B-Rep booleans per pose for STEP inputs (`occt_brep_sampled_poses`) or watertight containment + edge-crossing + deterministic subdivided surface proximity with certified geometric covering radius (`max_edge / sqrt(3)`) for STL/3MF inputs (`trimesh_sampled_proximity`).
+  - `check_tolerance_stackup`: MMC (tightest), nominal, and LMC (loosest) cylindrical bore fit tolerance-stackup envelopes.
+  - `run_mechanical_verification`: Unified single-call verification gate returning a structured `pass / warn / fail` JSON report with prioritized `action_items`.
+- **Pinned Companion Packages:** `build123d==0.13.0`, `bd-warehouse==0.4.0`, `augura==0.1.8`, `specify-core==0.1.18`, `vtk==9.7.3`, `trimesh==5.2.5`, `shapely==2.2.0`, `numpy==2.5.5`, `scipy==1.18.1`, `PyYAML==6.0.5`.
 - **Cross-App PCB Co-Design:** Mounts `/share` with separate read/write (`workspace_root` `/share/cad`, `allowed_roots`) and read-only (`allowed_read_roots`, default `["/share/kicad"]`) roots so mechanical enclosures can import KiCad STEP assemblies without allowing writes into `/share/kicad`. Return artifacts (enclosure STEP / board-outline DXF) are written to `/share/cad` for `kicad-mcp` to read.
 - **Workspace Discovery Helper (`cad_workspace_info`):** Authenticated read-only MCP tool reporting active roots, path aliases, and available CAD/STEP files.
 
-## 3. Planned v0.2.0 Verification Milestone (Out of Scope for v0.1.0)
-Upstream v0.1.0 provides B-Rep modeling and single-model inspection primitives, NOT complete FDM manufacturing acceptance gates. Planned v0.2.0 adds deterministic, versioned verification gates with explicit machine/material profiles (e.g. PETG HF, TPU 68D, PLA-CF) returning structured JSON pass/fail reports:
-- All-layer (`dz=0.20 mm`) closed-contour, overhang, and interior-ceiling bridge audits (`trimesh` + `shapely` + `numpy`).
-- General 3D minimum wall-thickness checks against nozzle/material bounds.
-- Swept kinematic & assembly-insertion interference checks.
-- Parametric bore/clearance tolerance-stackup envelopes (min/nom/max).
+## 3. Verification Subprocess Architecture
+All v0.2.0 verification tools run in short-lived bounded subprocesses (`cad_mcp_app.verify_runner`) dispatched via a dedicated, cancellation-safe `ThreadPoolExecutor(max_workers=2)` (`loop.run_in_executor`):
+- Caps concurrent verification subprocesses at 2 even if a caller cancels mid-flight, preventing RAM spikes on HAOS hosts.
+- Keeps OpenCascade, `trimesh`, `shapely`, and `numpy` completely out of the parent ASGI gateway process RAM.
+- Enforces wall-clock `exec_timeout_seconds` (`0` = unlimited), fail-closed `memory_limit_mb` (`RLIMIT_DATA`), file-size + `.3mf` zip-expansion (`CAD_MCP_MAX_AUDIT_BYTES`, default 100 MiB), layer-count (`CAD_MCP_MAX_AUDIT_LAYERS`, default 1500), and triangle-count (`CAD_MCP_MAX_AUDIT_TRIANGLES`, default 500k) caps.
+- Builds worker env from a strict allowlist (excluding `CAD_MCP_BEARER_TOKEN`, `SUPERVISOR_TOKEN`, `HASSIO_TOKEN`) and validates every input file path through `WorkspacePathGuard.resolve_input()` before spawning.
 
 ## 4. Architecture & Security
 - **Base OS:** `python:3.12-slim-bookworm` (`init: false`, `amd64` + `aarch64`) with minimal headless `xvfb` + Mesa software OpenGL (`LIBGL_ALWAYS_SOFTWARE=1`) for `build123d-mcp`'s on-demand VTK offscreen rendering.
@@ -24,5 +29,5 @@ Upstream v0.1.0 provides B-Rep modeling and single-model inspection primitives, 
 - **DNS-Rebinding Protection:** Enabled with explicit `allowed_hosts` (`localhost:*`, `127.0.0.1:*`, `[::1]:*`, `local-cad-mcp`, dynamically detected container hostname for GitHub repo installs, plus optional user entries).
 
 ## 5. Versioning & Release Lifecycle
-- SemVer single source of truth in `src/cad_mcp_app/__init__.py` (`0.1.0`), mirrored in `config.yaml`, `pyproject.toml`, `CHANGELOG.md`, `README.md`, and `DOCS.md`.
+- SemVer single source of truth in `src/cad_mcp_app/__init__.py` (`0.2.0`), mirrored in `config.yaml`, `pyproject.toml`, `CHANGELOG.md`, `README.md`, and `DOCS.md`.
 - Local-first staging to `/addons/cad-mcp/`, live build on HAOS, runtime verification, real Streamable HTTP MCP smoke test (including STEP/STL/3MF and `execute()` exporter denial), Mantis security diff review, and Council review before Git commit/push.

@@ -15,4 +15,4 @@ docs:
   sync_changelog: true
   sync_readme: true
 test_commands:
-  - "PYTHONPATH=src /usr/local/bin/uv run --with pytest --with pytest-asyncio --with httpx --with pydantic --with starlette pytest tests/"
+  - "PYTHONPATH=src /usr/local/bin/uv run --with pytest --with pytest-asyncio --with httpx --with-requirements requirements.txt pytest tests/"
