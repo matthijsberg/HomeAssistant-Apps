@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+## 🐛 Bug fixes
+
+- 🔧 Fixed false-positive OCCT B-Rep boolean intersections in `check_swept_interference` when rotating STEP single-solid or multi-solid `Compound` assemblies around a non-origin `pivot_xy` by normalizing imported STEP shapes (`_normalize_occt_shape`) and transforming each constituent solid directly (`_transform_occt_shape`) so outer `Compound` wrappers keep an identity `TopLoc_Location`.
+
+## 🧰 Maintenance
+
+- 🧪 Added regression test `test_occt_step_compound_rotation_around_non_origin_pivot` covering both single-solid and multi-solid STEP `Compound` rotational sweeps around non-origin pivots (35/35 tests passing).
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`cad-mcp` v0.2.1 patch release) [Job: rev_6db12a9655, Verdict: CLEAN]
+
 ## 0.2.0
 
 ## What’s changed

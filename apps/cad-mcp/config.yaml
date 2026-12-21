@@ -1,6 +1,6 @@
 name: "CAD Headless MCP"
 description: "Lightweight headless build123d (OpenCascade), VTK, bd_warehouse, augura, specify-core & deterministic FDM/mechanical verification Streamable HTTP MCP server for AI-assisted 3D CAD design, printability, swept interference & tolerance-stackup gates"
-version: "0.2.0"
+version: "0.2.1"
 slug: "cad_mcp"
 init: false
 arch:

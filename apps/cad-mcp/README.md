@@ -1,6 +1,6 @@
 # CAD Headless MCP (Home Assistant App)
 
-**Version:** `0.2.0`
+**Version:** `0.2.1`
 
 A lightweight, headless **build123d (OpenCascade) Mechanical CAD & Deterministic FDM Verification Streamable HTTP MCP server** for Home Assistant OS — built on **Debian Bookworm (Python 3.12)** with zero VNC or desktop GUI overhead.
 

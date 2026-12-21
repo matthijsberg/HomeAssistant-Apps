@@ -939,3 +939,64 @@ def test_verify_runner_subprocess_unified_pipeline(tmp_path: Path) -> None:
     assert result["summary"]["parts_checked"] == 1
     assert result["summary"]["bore_checks"] == 1
     assert result["summary"]["fail_count"] == 0
+
+
+def test_occt_step_compound_rotation_around_non_origin_pivot(tmp_path: Path) -> None:
+    """Regression: STEP single-solid and multi-solid Compounds rotated around a non-origin pivot
+    must not drop Compound.location during OCCT intersect() (build123d TopLoc_Location bug)."""
+    b123d = pytest.importorskip("build123d")
+    from cad_mcp_app.dfm_audit import check_swept_interference_impl
+
+    pivot = (-3.0, -0.5)
+    # 1. Single-solid Compound: cam cylinder + lobe centered at pivot, inside a matching bore with +0.5 mm clearance
+    lobe = (
+        b123d.Cylinder(radius=2.0, height=6.0)
+        + b123d.Box(3.0, 1.2, 6.0).translate((1.5, 0.0, 0.0))
+    ).translate((pivot[0], pivot[1], 3.0))
+    housing = (
+        b123d.Box(14.0, 14.0, 6.0).translate((pivot[0], pivot[1], 3.0))
+        - b123d.Cylinder(radius=3.8, height=8.0).translate((pivot[0], pivot[1], 3.0))
+    )
+    single_cmp_step = tmp_path / "single_cmp.step"
+    housing_step = tmp_path / "housing_bore.step"
+    b123d.export_step(b123d.Compound(children=[lobe]), str(single_cmp_step))
+    b123d.export_step(housing, str(housing_step))
+
+    res_single = check_swept_interference_impl(
+        moving_path=single_cmp_step,
+        static_paths=[housing_step],
+        motion_type="rotate",
+        axis="z",
+        start=0.0,
+        end=-90.0,
+        steps=9,
+        pivot_xy=pivot,
+        min_clearance_mm=0.2,
+    )
+    assert res_single["engine"] == "occt_brep_sampled_poses"
+    assert res_single["status"] == "pass", res_single
+    assert res_single["metrics"]["collision_steps"] == 0
+    assert res_single["metrics"]["max_intersection_volume_mm3"] == 0.0
+    assert res_single["metrics"]["worst_clearance_mm"] >= 0.45
+
+    # 2. Multi-solid Compound rotated around a non-origin pivot: exact clearance and zero false collision
+    pin_a = b123d.Cylinder(radius=1.0, height=4.0).translate((pivot[0] + 1.5, pivot[1], 2.0))
+    pin_b = b123d.Cylinder(radius=0.8, height=4.0).translate((pivot[0] - 1.5, pivot[1], 2.0))
+    multi_cmp_step = tmp_path / "multi_cmp.step"
+    b123d.export_step(b123d.Compound(children=[pin_a, pin_b]), str(multi_cmp_step))
+
+    res_multi = check_swept_interference_impl(
+        moving_path=multi_cmp_step,
+        static_paths=[housing_step],
+        motion_type="rotate",
+        axis="z",
+        start=0.0,
+        end=-75.0,
+        steps=5,
+        pivot_xy=pivot,
+        min_clearance_mm=0.5,
+    )
+    assert res_multi["status"] == "pass", res_multi
+    assert res_multi["metrics"]["collision_steps"] == 0
+    assert res_multi["metrics"]["worst_clearance_mm"] >= 1.20
+

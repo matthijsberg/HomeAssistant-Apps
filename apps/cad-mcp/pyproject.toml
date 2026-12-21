@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cad-mcp-app"
-version = "0.2.0"
+version = "0.2.1"
 description = "Headless build123d (OpenCascade) mechanical CAD & deterministic FDM DFM verification Streamable HTTP MCP server Home Assistant App"
 readme = "README.md"
 license = { text = "MIT" }

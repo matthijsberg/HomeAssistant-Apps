@@ -68,6 +68,39 @@ def _check_file_bounds(path: Path) -> None:
             )
 
 
+def _normalize_occt_shape(shape: Any) -> Any:
+    """
+    Unwrap single-solid Compounds and flatten multi-solid Compounds to identity-location wrappers.
+    Prevents build123d's Compound.rotate()/moved() + intersect() from dropping a non-identity
+    Compound TopLoc_Location on STEP assemblies rotated around a non-origin pivot.
+    """
+    if hasattr(shape, "solids"):
+        solids = list(shape.solids())
+        if len(solids) == 1:
+            return solids[0]
+        if len(solids) > 1:
+            from build123d import Compound
+
+            return Compound(children=solids)
+    return shape
+
+
+def _transform_occt_shape(shape: Any, motion_key: str, ax_vec: tuple[float, float, float], occt_axis: Any, value: float) -> Any:
+    """Transform an OCCT Solid or Compound per-solid so the outer wrapper keeps identity location."""
+    from build123d import Compound, Location, Vector
+
+    solids = list(shape.solids()) if hasattr(shape, "solids") else []
+    targets = solids if solids else [shape]
+    if motion_key == "translate":
+        loc = Location(Vector(ax_vec[0] * value, ax_vec[1] * value, ax_vec[2] * value))
+        moved_items = [item.moved(loc) for item in targets]
+    else:
+        moved_items = [item.rotate(occt_axis, value) for item in targets]
+    if len(moved_items) == 1:
+        return moved_items[0]
+    return Compound(children=moved_items)
+
+
 def _load_occt_shape(path: Path) -> Any:
     _check_file_bounds(path)
     from build123d import import_step
@@ -75,7 +108,7 @@ def _load_occt_shape(path: Path) -> Any:
     shape = import_step(str(path))
     if shape is None:
         raise ValueError(f"Failed to import STEP geometry from '{path}'.")
-    return shape
+    return _normalize_occt_shape(shape)
 
 
 def _shape_to_trimesh(shape: Any, linear_deflection: float | None = None) -> trimesh.Trimesh:
@@ -1130,7 +1163,7 @@ def check_swept_interference_impl(
     collision_steps = 0
 
     if all_step:
-        from build123d import Axis, Location, Vector
+        from build123d import Axis
 
         moving_shape = _load_occt_shape(moving_path)
         static_shapes = [(p.name, _load_occt_shape(p)) for p in static_paths]
@@ -1139,12 +1172,7 @@ def check_swept_interference_impl(
 
         for val in params:
             v = float(val)
-            if motion_key == "translate":
-                moved = moving_shape.moved(
-                    Location(Vector(ax_vec[0] * v, ax_vec[1] * v, ax_vec[2] * v))
-                )
-            else:
-                moved = moving_shape.rotate(occt_axis, v)
+            moved = _transform_occt_shape(moving_shape, motion_key, ax_vec, occt_axis, v)
 
             step_min_clr = float("inf")
             step_overlap_vol = 0.0
