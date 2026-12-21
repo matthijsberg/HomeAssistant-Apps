@@ -11,10 +11,10 @@ license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
     "build123d-mcp[http]==0.3.93",
-    "build123d==0.13.0",
+    "build123d==0.14.0",
     "bd-warehouse==0.4.0",
     "augura==0.1.8",
-    "specify-core==0.1.18",
+    "specify-core==0.3.1",
     "vtk==9.7.3",
     "pydantic==2.14.4",
     "starlette==1.11.2",
