@@ -2,6 +2,22 @@
 
 All notable changes to the Mantis Security Agent are documented in this file.
 
+## [1.1.11] - 2026-12-23
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Consolidated Dependabot PR #30 updates (verified via `uv pip compile` on Python 3.11 + full pytest suite): `uvicorn==0.58.0`, `semgrep==1.190.0`, `pyyaml==6.0.5`, and `python-multipart==0.0.37`
+
+## 🛡️ Security
+
+- 🛡️ Upgraded `pyyaml` from `6.0.4` to `6.0.5` (`CVE-2026-142207` remediation)
+
+## 🧰 Maintenance
+
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: `rev_3bc8da17d0`, Verdict: CLEAN]
+
 ## [1.1.10] - 2026-12-13
 
 ## What’s changed

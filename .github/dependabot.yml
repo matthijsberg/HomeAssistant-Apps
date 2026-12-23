@@ -38,6 +38,11 @@ updates:
         versions: [">=2.0.0"]
       - dependency-name: "fastmcp"
         versions: [">=4.0.0"]
+      # Pinned by pzfreo/build123d-mcp upstream compatibility contract (build123d<0.14, specify-core<0.2)
+      - dependency-name: "build123d"
+        versions: [">=0.14.0"]
+      - dependency-name: "specify-core"
+        versions: [">=0.2.0"]
       # Blocked by semgrep==1.187.0 in mantis-security-agent (opentelemetry-api<1.38, jsonschema<4.26)
       - dependency-name: "fastapi"
         versions: [">=0.142.0"]

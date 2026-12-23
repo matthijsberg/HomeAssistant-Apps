@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "searxng-web"
-version = "0.1.0"
+version = "0.1.1"
 description = "Home Assistant SearXNG + direct Web-Extract gateway"
 requires-python = ">=3.11"
 

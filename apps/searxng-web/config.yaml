@@ -1,6 +1,6 @@
 name: "SearXNG Web Gateway"
 description: "Local SearXNG metasearch (Google, DuckDuckGo, Bing, Brave, Startpage, Qwant, Wikipedia) with engine switches, CAPTCHA auto-fallback, and direct SSRF-safe HTTP/PDF-to-Markdown web extraction."
-version: "0.1.0"
+version: "0.1.1"
 slug: "searxng_web"
 init: false
 arch:
