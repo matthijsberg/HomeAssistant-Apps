@@ -1,0 +1,57 @@
+name: "Open WebUI (Hermes)"
+description: "Self-hosted Open WebUI fronted over HTTPS with automatic Home Assistant to Hermes user, group, and per-profile model isolation."
+version: "0.1.0"
+slug: "open_webui"
+url: "https://github.com/matthijsberg/HomeAssistant-Apps/tree/main/apps/open-webui"
+init: false
+arch:
+  - amd64
+  - aarch64
+startup: services
+boot: auto
+timeout: 120
+host_network: false
+homeassistant_api: true
+privileged: []
+panel_icon: "mdi:chat-processing-outline"
+webui: "[PROTO:ssl]://[HOST]:[PORT:8788]"
+map:
+  - "ssl:ro"
+  - "share:ro"
+ports:
+  8788/tcp: 8788
+ports_description:
+  8788/tcp: "Direct HTTPS WebUI & mobile PWA port (LAN/VPN access; do not expose to the public internet)"
+environment:
+  TZ: "Europe/Amsterdam"
+  PYTHONUNBUFFERED: "1"
+options:
+  hermes_base_url: "http://local-hermes-agent:8080"
+  hermes_api_key: ""
+  auto_sync_ha_users: true
+  sync_interval_seconds: 300
+  email_domain: "home.local"
+  admin_email: ""
+  admin_password: ""
+  default_user_password: ""
+  ssl: true
+  certfile: "fullchain.pem"
+  keyfile: "privkey.pem"
+  enable_ollama_api: false
+  hermes_profiles_manifest: "/share/hermes/profiles.json"
+  log_level: "info"
+schema:
+  hermes_base_url: "str"
+  hermes_api_key: "password"
+  auto_sync_ha_users: "bool"
+  sync_interval_seconds: "int(30,3600)"
+  email_domain: "str"
+  admin_email: "str?"
+  admin_password: "password?"
+  default_user_password: "password?"
+  ssl: "bool"
+  certfile: "str"
+  keyfile: "str"
+  enable_ollama_api: "bool"
+  hermes_profiles_manifest: "str?"
+  log_level: "list(debug|info|warning|error)"

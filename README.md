@@ -17,6 +17,7 @@ In Home Assistant:
 | :--- | :--- | :--- |
 | **[Open HEMS](apps/open-hems)** | `open_hems` | Intelligent Home Energy Management: heat pump optimization, solar forecasts, dynamic tariffs & battery dispatch. |
 | **[Hermes Agent](apps/hermes-agent)** | `hermes_agent` | Self-improving AI agent runtime with multi-user HA auto-sync, MCP server integration & status reporting. |
+| **[Open WebUI (Hermes)](apps/open-webui)** | `open_webui` | Self-hosted Open WebUI (`v0.14.3-slim`) over direct HTTPS (LAN/VPN PWA) with automatic HA → Hermes user, role, group & per-profile model isolation. |
 | **[Laya Router](apps/laya)** | `laya` | Local sub-100ms System 1 router & decision engine across Gemini, LiteLLM, OpenRouter and custom gateways. |
 | **[Langfuse](apps/langfuse)** | `langfuse` | Self-hosted LLM observability, prompt management & evaluation (Langfuse v4 + ClickHouse). |
 | **[Mantis Security Agent](apps/mantis-security-agent)** | `mantis_security_agent` | Sandboxed AI code and configuration security auditing service with MCP interface. |

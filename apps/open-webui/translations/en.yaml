@@ -1,0 +1,43 @@
+configuration:
+  hermes_base_url:
+    name: "Hermes Agent Internal URL"
+    description: "Internal Supervisor DNS URL for the Hermes Agent app (no trailing slash)."
+  hermes_api_key:
+    name: "Hermes API Key"
+    description: "Bearer token matching Hermes Agent API_SERVER_KEY (access_password in Hermes HA App)."
+  auto_sync_ha_users:
+    name: "Auto-Sync Home Assistant Users"
+    description: "Continuously sync active human Home Assistant users, roles, groups, and per-profile Hermes models into Open WebUI."
+  sync_interval_seconds:
+    name: "Sync Interval (seconds)"
+    description: "How often to reconcile Home Assistant users and Hermes profiles (30-3600 seconds)."
+  email_domain:
+    name: "Synced User Email Domain"
+    description: "Local email domain assigned to HA-synced Open WebUI accounts (e.g. <profile>@home.local)."
+  admin_email:
+    name: "Primary Admin Email Override"
+    description: "Optional email override for the primary Open WebUI admin account. Leave blank to derive from the first HA administrator."
+  admin_password:
+    name: "Initial Human Admin Password"
+    description: "Initial password for the primary human Home Assistant admin account (independent of the internal sync service account). Leave blank to auto-generate in /data/open-webui/.bootstrap_admin_password."
+  default_user_password:
+    name: "Initial Password for New Synced Users"
+    description: "Optional initial password for newly synced non-admin HA users. Leave blank to generate random locked passwords until set by an admin."
+  ssl:
+    name: "Enable HTTPS (TLS)"
+    description: "Terminate TLS using Home Assistant SSL certificates (recommended for LAN/VPN mobile PWA)."
+  certfile:
+    name: "SSL Certificate File"
+    description: "Certificate filename inside /ssl (e.g. fullchain.pem)."
+  keyfile:
+    name: "SSL Private Key File"
+    description: "Private key filename inside /ssl (e.g. privkey.pem)."
+  enable_ollama_api:
+    name: "Enable Direct Ollama Backend"
+    description: "Keep disabled to route everything strictly through Hermes Agent."
+  hermes_profiles_manifest:
+    name: "Optional Hermes Profiles Manifest"
+    description: "Optional non-secret JSON manifest path (e.g. /share/hermes/profiles.json) to supplement HA user discovery."
+  log_level:
+    name: "Log Level"
+    description: "Verbosity for the sync worker logs."
