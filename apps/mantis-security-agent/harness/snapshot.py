@@ -1,4 +1,5 @@
 import os
+import stat
 import hashlib
 import fnmatch
 import subprocess
@@ -33,12 +34,23 @@ DEFAULT_ALLOW_LIST = [
 
 def is_path_denied(rel_path: str, abs_path: str) -> bool:
     """Check if file matches any denied glob pattern."""
-    p_norm = str(Path(abs_path).resolve())
+    p_norm = str(Path(abs_path).resolve()).replace("\\", "/")
     r_norm = str(rel_path).replace("\\", "/")
     filename = Path(p_norm).name
-    
+
+    # Strip Mantis-owned workspace root prefix (/workspaces/<ws_id>/) so host/container
+    # paths like /data/workspaces/snap_123/server.py do not false-match '**/data/**'.
+    p_check = p_norm
+    data_ws_marker = "/workspaces/"
+    if data_ws_marker in p_norm:
+        idx = p_norm.find(data_ws_marker)
+        tail = p_norm[idx + len(data_ws_marker):]
+        parts = tail.split("/", 1)
+        if parts and (parts[0].startswith("snap_") or parts[0].startswith("upload_")):
+            p_check = f"/{parts[1]}" if len(parts) > 1 and parts[1] else ""
+
     for pattern in DENIED_GLOBS:
-        if fnmatch.fnmatch(p_norm, pattern) or fnmatch.fnmatch(r_norm, pattern) or fnmatch.fnmatch(filename, pattern):
+        if (p_check and fnmatch.fnmatch(p_check, pattern)) or fnmatch.fnmatch(r_norm, pattern) or fnmatch.fnmatch(filename, pattern):
             return True
     return False
 
@@ -108,7 +120,11 @@ def compute_tree_content_hash(root_dir: Path) -> str:
         dirs[:] = sorted(d for d in dirs if d not in SKIP_HASH_DIRS)
         for f in sorted(files):
             abs_p = Path(root) / f
-            if abs_p.is_symlink():
+            try:
+                lst = os.lstat(abs_p)
+            except OSError:
+                continue
+            if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
                 continue
             try:
                 rel_p = abs_p.relative_to(root_dir)
@@ -119,14 +135,27 @@ def compute_tree_content_hash(root_dir: Path) -> str:
             file_entries.append((str(rel_p), abs_p))
 
     file_entries.sort(key=lambda x: x[0])
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     for rel_p, abs_p in file_entries:
+        fd = None
         try:
+            fd = os.open(str(abs_p), open_flags)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                continue
             hasher.update(rel_p.encode("utf-8"))
-            with open(abs_p, "rb") as fp:
+            with os.fdopen(fd, "rb") as fp:
+                fd = None
                 while chunk := fp.read(65536):
                     hasher.update(chunk)
         except (OSError, PermissionError):
             continue
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     return hasher.hexdigest()[:16]
 
@@ -139,11 +168,28 @@ def compute_snapshot_id(target_path: Path) -> Tuple[str, str]:
     2. dirty git -> 'commit:content_hash' (e.g. '47099ed:9f8e21a')
     3. no vcs    -> 'content:content_hash' (e.g. 'content:3c7f1a0')
     """
-    if target_path.is_file():
+    try:
+        lst = os.lstat(target_path)
+    except OSError:
+        lst = None
+    if lst is not None and stat.S_ISREG(lst.st_mode):
         hasher = hashlib.sha256()
-        with open(target_path, "rb") as fp:
-            while chunk := fp.read(65536):
-                hasher.update(chunk)
+        open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(str(target_path), open_flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"Target is not a regular file: {target_path}")
+            with os.fdopen(fd, "rb") as fp:
+                fd = None
+                while chunk := fp.read(65536):
+                    hasher.update(chunk)
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         return f"content:{hasher.hexdigest()[:16]}", "single_file"
 
     is_git_repo = (target_path / ".git").is_dir()

@@ -11,6 +11,7 @@ from scanners.semgrep_runner import run_semgrep
 from scanners.gitleaks_runner import run_gitleaks
 from scanners.shellcheck_runner import run_shellcheck
 from scanners.hadolint_runner import run_hadolint
+from scanners.trivy_runner import run_trivy
 from surface.extractor import build_deployment_manifest
 
 
@@ -19,6 +20,7 @@ def _dispatch_llm(
     system_instruction: str,
     provider_config: Dict[str, Any],
     timeout: int = 60,
+    max_tokens: int = 8192,
 ) -> Dict[str, Any]:
     provider = provider_config.get("provider", "gemini")
     model = provider_config.get("model", "gemini-2.5-flash")
@@ -28,13 +30,19 @@ def _dispatch_llm(
     # Ollama endpoint
     if provider == "ollama":
         url = f"{base_url.rstrip('/')}/api/generate"
+        effective_timeout = max(int(timeout), 240)
         payload = {
             "model": model,
             "prompt": prompt,
             "system": system_instruction,
             "stream": False,
+            "think": bool(provider_config.get("think", False)),
+            "options": {
+                "temperature": 0.1,
+                "num_predict": max_tokens,
+            },
         }
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=effective_timeout) as client:
             resp = client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -55,7 +63,7 @@ def _dispatch_llm(
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "systemInstruction": {"parts": [{"text": system_instruction}]},
-            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096},
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens},
         }
         with httpx.Client(timeout=timeout) as client:
             resp = client.post(url, headers=headers, json=payload)
@@ -85,7 +93,7 @@ def _dispatch_llm(
             "model": model,
             "system": system_instruction,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 4096,
+            "max_tokens": max_tokens,
             "temperature": 0.1,
         }
         with httpx.Client(timeout=timeout) as client:
@@ -113,6 +121,7 @@ def _dispatch_llm(
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": prompt},
         ],
+        "max_tokens": max_tokens,
         "temperature": 0.1,
     }
     with httpx.Client(timeout=timeout) as client:
@@ -135,6 +144,7 @@ def call_llm(
     provider_config: Dict[str, Any],
     model_role: str = "triage",
     timeout: int = 60,
+    max_tokens: int = 8192,
 ) -> Dict[str, Any]:
     """
     Invoke configured LLM provider (Gemini, Anthropic, OpenAI, Ollama, or OpenAI-compatible)
@@ -145,7 +155,13 @@ def call_llm(
     model = provider_config.get("model", "gemini-2.5-flash")
     started_at = datetime.now(timezone.utc)
     try:
-        result = _dispatch_llm(prompt, system_instruction, provider_config, timeout=timeout)
+        result = _dispatch_llm(
+            prompt,
+            system_instruction,
+            provider_config,
+            timeout=timeout,
+            max_tokens=max_tokens,
+        )
     except Exception as exc:
         ended_at = datetime.now(timezone.utc)
         record_llm_generation(
@@ -182,7 +198,11 @@ def call_llm(
     return result
 
 
-def run_deterministic_prepass(target_dir: Path) -> Dict[str, Any]:
+def run_deterministic_prepass(
+    target_dir: Path,
+    trivy_enabled: bool = True,
+    trivy_offline: bool = False,
+) -> Dict[str, Any]:
     """
     Run static scanners and surface extractor without LLM calls.
     Returns prepass results bundle.
@@ -193,12 +213,14 @@ def run_deterministic_prepass(target_dir: Path) -> Dict[str, Any]:
     gitleaks_leads = run_gitleaks(target_dir)
     shellcheck_leads = run_shellcheck(target_dir)
     hadolint_leads = run_hadolint(target_dir)
+    trivy_leads = run_trivy(target_dir, offline=trivy_offline) if trivy_enabled else []
 
     all_leads = []
     all_leads.extend(semgrep_leads)
     all_leads.extend(gitleaks_leads)
     all_leads.extend(shellcheck_leads)
     all_leads.extend(hadolint_leads)
+    all_leads.extend(trivy_leads)
 
     return {
         "manifest": manifest,
@@ -208,6 +230,7 @@ def run_deterministic_prepass(target_dir: Path) -> Dict[str, Any]:
             "gitleaks": len(gitleaks_leads),
             "shellcheck": len(shellcheck_leads),
             "hadolint": len(hadolint_leads),
+            "trivy": len(trivy_leads),
             "cross_artifact_risks": len(manifest.get("cross_artifact_risks", [])),
         },
     }

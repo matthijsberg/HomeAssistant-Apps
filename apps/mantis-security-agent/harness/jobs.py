@@ -111,13 +111,25 @@ def update_job_status(
     markdown_report: Optional[str] = None,
     error_message: Optional[str] = None,
     approved: bool = False,
+    expected_status: Optional[str] = None,
+    expected_statuses: Optional[tuple] = None,
     db_path: Path = DB_PATH,
-):
+) -> bool:
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     conn = sqlite3.connect(str(db_path), timeout=10.0)
+    allowed_list: List[str] = []
+    if expected_statuses:
+        allowed_list = [str(s) for s in expected_statuses if s][:3]
+    elif expected_status is not None:
+        allowed_list = [str(expected_status)]
+    has_status_filter = 1 if allowed_list else 0
+    s1 = allowed_list[0] if len(allowed_list) > 0 else None
+    s2 = allowed_list[1] if len(allowed_list) > 1 else s1
+    s3 = allowed_list[2] if len(allowed_list) > 2 else s1
+
     with conn:
         is_terminal = status in ("completed", "failed", "cancelled", "interrupted")
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE jobs
             SET status = ?,
@@ -132,6 +144,7 @@ def update_job_status(
                 error_message = CASE WHEN ? THEN ? ELSE error_message END,
                 completed_at = CASE WHEN ? THEN ? ELSE completed_at END
             WHERE job_id = ?
+              AND (? = 0 OR status IN (?, ?, ?))
             """,
             (
                 status,
@@ -155,8 +168,38 @@ def update_job_status(
                 1 if is_terminal else 0,
                 now if is_terminal else None,
                 job_id,
+                has_status_filter,
+                s1,
+                s2,
+                s3,
             ),
         )
+        return cur.rowcount > 0
+
+
+def transition_job_status(
+    job_id: str,
+    expected_status: Optional[str] = None,
+    new_status: str = "",
+    progress: Optional[int] = None,
+    stage: Optional[str] = None,
+    approved: bool = False,
+    error_message: Optional[str] = None,
+    expected_statuses: Optional[tuple] = None,
+    db_path: Path = DB_PATH,
+) -> bool:
+    """Atomically transition job status only if current status matches expected_status or expected_statuses."""
+    return update_job_status(
+        job_id=job_id,
+        status=new_status,
+        progress=progress,
+        stage=stage,
+        approved=approved,
+        error_message=error_message,
+        expected_status=expected_status,
+        expected_statuses=expected_statuses,
+        db_path=db_path,
+    )
 
 
 def list_jobs(status: Optional[str] = None, limit: int = 20, db_path: Path = DB_PATH) -> List[Dict[str, Any]]:

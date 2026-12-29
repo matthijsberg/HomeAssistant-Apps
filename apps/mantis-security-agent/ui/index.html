@@ -11,7 +11,13 @@
     .badge-critical { background: rgba(239, 68, 68, 0.2); border: 1px solid #EF4444; color: #FCA5A5; }
     .badge-high { background: rgba(249, 115, 22, 0.2); border: 1px solid #F97316; color: #FDBA74; }
     .badge-medium { background: rgba(234, 179, 8, 0.2); border: 1px solid #EAB308; color: #FDE047; }
+    .badge-low { background: rgba(56, 189, 248, 0.18); border: 1px solid #38BDF8; color: #7DD3FC; }
+    .badge-info { background: rgba(148, 163, 184, 0.16); border: 1px solid #64748B; color: #CBD5E1; }
     .badge-clean { background: rgba(34, 197, 94, 0.2); border: 1px solid #22C55E; color: #86EFAC; }
+    .badge-adversarially-confirmed { background: rgba(220, 38, 38, 0.24); border: 1px solid #F87171; color: #FECACA; }
+    .badge-statically-confirmed { background: rgba(99, 102, 241, 0.22); border: 1px solid #818CF8; color: #C7D2FE; }
+    .badge-dismissed-fp { background: rgba(100, 116, 139, 0.2); border: 1px solid #64748B; color: #94A3B8; }
+    .badge-snapshot-drift { background: rgba(217, 70, 239, 0.22); border: 1px solid #E879F9; color: #F5D0FE; }
   </style>
 </head>
 <body class="min-h-screen p-4 md:p-8">
@@ -28,7 +34,7 @@
             Mantis Security Agent
             <span class="text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">Active</span>
           </h1>
-          <p class="text-xs text-slate-400">Sandboxed AI code & configuration security auditor with MCP</p>
+          <p class="text-xs text-slate-400">Sandboxed AI code &amp; configuration security auditor with MCP</p>
         </div>
       </div>
       <div class="flex items-center gap-3">
@@ -54,7 +60,7 @@
     <!-- Recent Audits & Diff Reviews Section -->
     <section class="glass-panel rounded-2xl p-6">
       <div class="flex items-center justify-between mb-4">
-        <h2 class="text-base font-semibold text-white">Recente Audits & Code Reviews</h2>
+        <h2 class="text-base font-semibold text-white">Recente Audits &amp; Code Reviews</h2>
       </div>
       <div class="overflow-x-auto">
         <table class="w-full text-left text-sm text-slate-300">
@@ -80,9 +86,9 @@
     <!-- Modal for Detailed Report -->
     <div id="report-modal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
       <div class="glass-panel rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
-        <div class="p-5 border-b border-slate-800 flex items-center justify-between">
-          <h3 id="modal-title" class="text-lg font-bold text-white">Veiligheidsrapport</h3>
-          <button onclick="closeModal()" class="text-slate-400 hover:text-white text-xl">✕</button>
+        <div class="p-5 border-b border-slate-800 flex items-center justify-between gap-4">
+          <h3 id="modal-title" class="text-lg font-bold text-white truncate">Veiligheidsrapport</h3>
+          <button onclick="closeModal()" class="text-slate-400 hover:text-white text-xl shrink-0">✕</button>
         </div>
         <div id="modal-content" class="p-6 overflow-y-auto space-y-4 text-sm font-mono text-slate-200">
         </div>
@@ -102,6 +108,214 @@
         .replace(/'/g, "&#039;");
     }
 
+    function parseJsonField(value, fallback) {
+      if (value === null || value === undefined) return fallback;
+      if (typeof value === "string") {
+        try {
+          const parsed = JSON.parse(value);
+          return parsed !== null && parsed !== undefined ? parsed : fallback;
+        } catch (_err) {
+          return fallback;
+        }
+      }
+      return value;
+    }
+
+    function getSeverityBadgeClass(severity) {
+      const norm = String(severity || "").trim().toUpperCase();
+      if (norm === "CRITICAL" || norm === "ERROR") return "badge-critical";
+      if (norm === "HIGH") return "badge-high";
+      if (norm === "MEDIUM" || norm === "WARNING") return "badge-medium";
+      if (norm === "LOW") return "badge-low";
+      if (norm === "INFO") return "badge-info";
+      return "badge-high";
+    }
+
+    function getVerificationBadgeMeta(verification) {
+      const norm = String(verification || "statically_confirmed").trim();
+      if (norm === "adversarially_confirmed") {
+        return { cls: "badge-adversarially-confirmed", label: "adversarially_confirmed" };
+      }
+      if (norm === "dismissed_fp") {
+        return { cls: "badge-dismissed-fp", label: "dismissed_fp" };
+      }
+      return { cls: "badge-statically-confirmed", label: norm || "statically_confirmed" };
+    }
+
+    function getOccurrenceCount(finding) {
+      if (!finding || typeof finding !== "object") return 1;
+      const raw = Number(finding.occurrence_count);
+      if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+      if (Array.isArray(finding.occurrences) && finding.occurrences.length > 0) {
+        return finding.occurrences.length;
+      }
+      return 1;
+    }
+
+    function getFindingCounts(job) {
+      const rawFindings = parseJsonField(job && job.findings, []);
+      const findings = Array.isArray(rawFindings) ? rawFindings : [];
+      const summary = parseJsonField(job && job.summary, {});
+
+      if (findings.length > 0) {
+        let active = 0;
+        let dismissed = 0;
+        let adversarial = 0;
+        for (const f of findings) {
+          const verification = (f && f.verification) || "statically_confirmed";
+          if (verification === "dismissed_fp") {
+            dismissed += 1;
+          } else {
+            active += 1;
+            if (verification === "adversarially_confirmed") {
+              adversarial += 1;
+            }
+          }
+        }
+        return { active, dismissed, adversarial, total: findings.length };
+      }
+
+      if (summary && typeof summary === "object") {
+        const dismissed = Number.isFinite(Number(summary.dismissed_fp)) ? Number(summary.dismissed_fp) : 0;
+        const adversarial = Number.isFinite(Number(summary.adversarially_confirmed)) ? Number(summary.adversarially_confirmed) : 0;
+        let active = 0;
+        if (Number.isFinite(Number(summary.active_findings))) {
+          active = Number(summary.active_findings);
+        } else if (Number.isFinite(Number(summary.total_findings))) {
+          active = Math.max(0, Number(summary.total_findings) - dismissed);
+        }
+        return { active, dismissed, adversarial, total: active + dismissed };
+      }
+
+      return { active: 0, dismissed: 0, adversarial: 0, total: 0 };
+    }
+
+    function formatSnapshotSummaryHtml(rawSnapshotIds) {
+      const snapshotIds = parseJsonField(rawSnapshotIds, {});
+      if (!snapshotIds || typeof snapshotIds !== "object" || Array.isArray(snapshotIds)) {
+        return `<span class="text-slate-500 italic">geen</span>`;
+      }
+      const entries = Object.entries(snapshotIds);
+      if (entries.length === 0) {
+        return `<span class="text-slate-500 italic">geen</span>`;
+      }
+      return entries.map(([targetPath, snapId]) => {
+        const segments = String(targetPath || "").replace(/\\/g, "/").split("/").filter(Boolean);
+        const shortTarget = segments.length > 0 ? segments[segments.length - 1] : String(targetPath || "target");
+        const snapStr = String(snapId || "");
+        const shortSnap = snapStr.length > 22 ? snapStr.slice(0, 22) + "…" : snapStr;
+        const fullTitle = escapeHtml(`${targetPath}: ${snapStr}`);
+        return `<span title="${fullTitle}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-slate-300 font-mono text-[11px]"><span class="text-slate-400">${escapeHtml(shortTarget)}:</span><span class="text-indigo-300">${escapeHtml(shortSnap)}</span></span>`;
+      }).join(" ");
+    }
+
+    function formatPreconditionsText(preconditions) {
+      if (preconditions === null || preconditions === undefined) return "";
+      if (typeof preconditions === "string") return preconditions.trim();
+      if (Array.isArray(preconditions)) {
+        return preconditions.map(item => String(item || "").trim()).filter(Boolean).join(", ");
+      }
+      if (typeof preconditions === "object") {
+        const parts = [];
+        const handled = new Set();
+        const addPart = (key, label, formatter) => {
+          if (Object.prototype.hasOwnProperty.call(preconditions, key) && preconditions[key] !== null && preconditions[key] !== undefined && preconditions[key] !== "") {
+            handled.add(key);
+            const val = formatter ? formatter(preconditions[key]) : String(preconditions[key]);
+            parts.push(`${label}: ${val}`);
+          }
+        };
+        addPart("reachability", "reachability");
+        addPart("attacker_control", "control");
+        addPart("auth_required", "auth_required", v => (v ? "yes" : "no"));
+        addPart("read_vs_write", "access");
+        addPart("blast_radius", "blast");
+        addPart("preconditions_count", "preconditions");
+        for (const [k, v] of Object.entries(preconditions)) {
+          if (handled.has(k) || v === null || v === undefined || v === "") continue;
+          parts.push(`${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`);
+        }
+        return parts.join(" · ");
+      }
+      return String(preconditions);
+    }
+
+    function renderFindingCard(f, isDismissed) {
+      const cwe = escapeHtml(f.cwe || "CWE");
+      const title = escapeHtml(f.title || "Vulnerability");
+      const severity = String(f.severity || (isDismissed ? "INFO" : "HIGH")).toUpperCase();
+      const origSeverity = f.original_severity ? String(f.original_severity).toUpperCase() : "";
+      const isCalibrated = Boolean(origSeverity && origSeverity !== severity);
+      const severityLabel = isCalibrated
+        ? `${escapeHtml(origSeverity)} → ${escapeHtml(severity)}`
+        : escapeHtml(severity);
+      const severityCls = getSeverityBadgeClass(severity);
+
+      const verMeta = getVerificationBadgeMeta(f.verification || (isDismissed ? "dismissed_fp" : "statically_confirmed"));
+      const occCount = getOccurrenceCount(f);
+      const occBadgeHtml = occCount > 1
+        ? `<span class="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-700 font-mono">${escapeHtml(occCount)}× occurrences</span>`
+        : "";
+
+      const preconditionsText = formatPreconditionsText(f.preconditions);
+      const preconditionsHtml = preconditionsText
+        ? `<div class="text-xs text-slate-300 bg-slate-950/70 px-2.5 py-1.5 rounded-lg border border-slate-800"><span class="text-slate-400 font-semibold">Preconditions:</span> ${escapeHtml(preconditionsText)}</div>`
+        : "";
+
+      const startLine = f.start_line !== null && f.start_line !== undefined ? f.start_line : 0;
+      const endLine = f.end_line !== null && f.end_line !== undefined && f.end_line !== startLine ? `-${f.end_line}` : "";
+      const locationStr = `${f.file || "system"}:${startLine}${endLine}`;
+
+      const cardClasses = isDismissed
+        ? "p-4 rounded-xl bg-slate-950/70 border border-slate-800/90 space-y-2"
+        : "p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2.5";
+
+      let dismissalHtml = "";
+      if (isDismissed) {
+        const reason = f.dismissal_reason || "Gedismissed als false positive.";
+        const ruleBadge = f.suppressed_by_rule
+          ? `<span class="inline-block text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-mono">Regel: ${escapeHtml(f.suppressed_by_rule)}</span>`
+          : "";
+        dismissalHtml = `
+          <div class="text-xs text-slate-400 space-y-1.5">
+            <div><span class="text-slate-300 font-semibold">Reden:</span> ${escapeHtml(reason)}</div>
+            ${ruleBadge ? `<div>${ruleBadge}</div>` : ""}
+          </div>
+        `;
+      }
+
+      const rationaleText = f.rationale || f.message || "";
+      const rationaleHtml = !isDismissed && rationaleText
+        ? `<p class="text-xs text-slate-300 font-sans leading-relaxed">${escapeHtml(rationaleText)}</p>`
+        : "";
+
+      const patchHtml = !isDismissed && f.suggested_patch
+        ? `
+          <div class="mt-2 text-xs font-mono bg-slate-950 p-2.5 rounded border border-slate-800 text-emerald-400 overflow-x-auto">
+            <pre>${escapeHtml(f.suggested_patch)}</pre>
+          </div>
+        `
+        : "";
+
+      return `
+        <div class="${cardClasses}">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <span class="text-xs font-bold ${isDismissed ? 'text-slate-300' : 'text-amber-400'}">${cwe} - ${title}</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px] px-2 py-0.5 rounded-full ${verMeta.cls}">${escapeHtml(verMeta.label)}</span>
+              ${occBadgeHtml}
+              <span class="text-[11px] px-2 py-0.5 rounded-full ${severityCls}">${severityLabel}</span>
+            </div>
+          </div>
+          ${rationaleHtml}
+          ${dismissalHtml}
+          ${preconditionsHtml}
+          <div class="text-xs text-slate-500 font-mono">Locatie: ${escapeHtml(locationStr)}</div>
+          ${patchHtml}
+        </div>
+      `;
+    }
+
     async function fetchJSON(url, options = {}) {
       try {
         const res = await fetch(url, options);
@@ -115,24 +329,33 @@
 
     async function refreshData() {
       const data = await fetchJSON("./api/jobs");
-      if (!data) return;
+      if (!Array.isArray(data)) return;
 
       const pendingList = document.getElementById("pending-approvals-list");
       const pendingCount = document.getElementById("pending-count");
       const tbody = document.getElementById("jobs-table-body");
 
       const pendingJobs = data.filter(j => j.status === "waiting_confirmation");
-      pendingCount.textContent = pendingJobs.length;
+      pendingCount.textContent = String(pendingJobs.length);
 
       if (pendingJobs.length === 0) {
         pendingList.innerHTML = `<p class="text-sm text-slate-500 italic py-2">Geen openstaande goedkeuringsverzoeken.</p>`;
       } else {
         pendingList.innerHTML = pendingJobs.map(job => {
-          const m = job.egress_manifest || {};
+          const m = parseJsonField(job.egress_manifest, {});
           const targets = escapeHtml((m.targets || []).join(", ") || "Onbekend");
-          const jobId = escapeHtml(job.job_id);
-          const triageModel = escapeHtml(m.models?.triage?.model || 'triage');
-          const deepModel = escapeHtml(m.models?.deep?.model || 'deep');
+          const rawJobId = String(job.job_id || "");
+          const jobId = escapeHtml(rawJobId);
+          const rawManifestHash = String(job.manifest_hash || m.manifest_hash || "");
+          const manifestHashHtml = escapeHtml(rawManifestHash || "n/a");
+          const snapshotSummaryHtml = formatSnapshotSummaryHtml(job.snapshot_ids || m.snapshot_ids || {});
+          const triageModel = escapeHtml(m.models?.triage?.model || "triage");
+          const deepModel = escapeHtml(m.models?.deep?.model || "deep");
+          const filesCount = escapeHtml(m.files_count || 0);
+          const kbSize = escapeHtml(Math.round((Number(m.bytes_count) || 0) / 1024));
+          const estCost = escapeHtml((Number(m.estimated_cost_eur) || 0).toFixed(2));
+          const redactions = escapeHtml(m.redactions || 0);
+
           return `
             <div class="p-4 rounded-xl bg-slate-900/90 border border-amber-500/40 space-y-3">
               <div class="flex flex-col md:flex-row md:items-center justify-between gap-2">
@@ -141,18 +364,35 @@
                   <strong class="ml-2 text-white">${targets}</strong>
                 </div>
                 <div class="text-xs text-amber-400 font-mono">
-                  ${m.files_count || 0} bestanden (${Math.round((m.bytes_count || 0) / 1024)} KB) · Geschatte kosten: €${(m.estimated_cost_eur || 0).toFixed(2)}
+                  ${filesCount} bestanden (${kbSize} KB) · Geschatte kosten: €${estCost}
                 </div>
               </div>
               <p class="text-xs text-slate-400">
-                Modellen: <span class="text-indigo-300 font-mono">${triageModel}</span> & <span class="text-indigo-300 font-mono">${deepModel}</span>.
-                ${m.redactions || 0} geheimen automatisch gemaskeerd.
+                Modellen: <span class="text-indigo-300 font-mono">${triageModel}</span> &amp; <span class="text-indigo-300 font-mono">${deepModel}</span>.
+                ${redactions} geheimen automatisch gemaskeerd.
               </p>
+              <div class="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-1.5 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-slate-400">Manifest Hash:</span>
+                  <code class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 border border-slate-700 font-mono">${manifestHashHtml}</code>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-slate-400">Snapshots:</span>
+                  ${snapshotSummaryHtml}
+                </div>
+              </div>
               <div class="flex gap-3 pt-1">
-                <button onclick="approveJob('${jobId}')" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition flex items-center gap-1.5">
-                  ✅ Goedkeuren & Egress Starten
+                <button
+                  data-job-id="${jobId}"
+                  data-manifest-hash="${escapeHtml(rawManifestHash)}"
+                  onclick="approveJob(this.dataset.jobId, this.dataset.manifestHash)"
+                  class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition flex items-center gap-1.5">
+                  ✅ Goedkeuren &amp; Egress Starten
                 </button>
-                <button onclick="rejectJob('${jobId}')" class="px-4 py-1.5 rounded-lg bg-rose-900/60 hover:bg-rose-800 text-xs font-semibold text-rose-300 transition">
+                <button
+                  data-job-id="${jobId}"
+                  onclick="rejectJob(this.dataset.jobId)"
+                  class="px-4 py-1.5 rounded-lg bg-rose-900/60 hover:bg-rose-800 text-xs font-semibold text-rose-300 transition">
                   ❌ Afwijzen
                 </button>
               </div>
@@ -165,32 +405,57 @@
         tbody.innerHTML = `<tr><td colspan="8" class="py-4 text-center text-slate-500 italic">Geen audits uitgevoerd.</td></tr>`;
       } else {
         tbody.innerHTML = data.map(j => {
-          const rawTargets = Array.isArray(j.targets) ? j.targets.map(t => typeof t === 'object' ? t.target : t).join(", ") : j.targets;
+          const parsedTargets = parseJsonField(j.targets, []);
+          const rawTargets = Array.isArray(parsedTargets)
+            ? parsedTargets.map(t => (t && typeof t === "object" ? t.target : t)).join(", ")
+            : String(parsedTargets || "");
           const targets = escapeHtml(rawTargets);
           const jobId = escapeHtml(j.job_id);
           const jobType = escapeHtml(j.job_type);
           const jobStatus = escapeHtml(j.status);
+          const isDrift = j.status === "snapshot_drift" || j.current_stage === "snapshot_drift";
+
+          const counts = getFindingCounts(j);
 
           let badgeClass = "badge-clean";
-          if (j.status === "waiting_confirmation") badgeClass = "badge-medium";
-          else if (j.status === "failed") badgeClass = "badge-critical";
-          else if (j.findings && j.findings.length > 0) badgeClass = "badge-high";
+          if (isDrift) badgeClass = "badge-snapshot-drift";
+          else if (j.status === "waiting_confirmation") badgeClass = "badge-medium";
+          else if (j.status === "failed" || j.status === "interrupted") badgeClass = "badge-critical";
+          else if (j.status === "cancelled") badgeClass = "badge-dismissed-fp";
+          else if (counts.adversarial > 0) badgeClass = "badge-adversarially-confirmed";
+          else if (counts.active > 0) badgeClass = "badge-high";
 
-          const cost = j.usage?.estimated_cost_eur ? `€${j.usage.estimated_cost_eur.toFixed(2)}` : "€0.00";
-          const findingsCount = j.findings ? j.findings.length : 0;
-          const timeStr = j.created_at ? new Date(j.created_at).toLocaleTimeString() : "-";
+          const driftPill = isDrift && j.status !== "snapshot_drift"
+            ? ` <span class="text-[11px] px-2 py-0.5 rounded-full badge-snapshot-drift">snapshot_drift</span>`
+            : "";
+
+          const usage = parseJsonField(j.usage, {});
+          const costNum = Number(usage?.estimated_cost_eur);
+          const cost = escapeHtml(Number.isFinite(costNum) ? `€${costNum.toFixed(2)}` : "€0.00");
+          const timeStr = escapeHtml(j.created_at ? new Date(j.created_at).toLocaleTimeString() : "-");
+
+          const findingsCellHtml = counts.dismissed > 0
+            ? `<span class="${counts.active > 0 ? 'text-amber-400' : 'text-emerald-400'}">${escapeHtml(counts.active)} active</span> <span class="text-slate-500 font-normal">/</span> <span class="text-slate-400 font-normal">${escapeHtml(counts.dismissed)} FP</span>`
+            : `<span class="${counts.active > 0 ? 'text-amber-400' : 'text-emerald-400'}">${escapeHtml(counts.active)}</span>`;
 
           return `
             <tr class="hover:bg-slate-900/40">
               <td class="py-3 px-4 font-mono text-xs">${jobId}</td>
               <td class="py-3 px-4 text-xs font-medium text-slate-300">${jobType}</td>
               <td class="py-3 px-4 text-xs truncate max-w-[200px]" title="${targets}">${targets}</td>
-              <td class="py-3 px-4"><span class="text-xs px-2 py-0.5 rounded-full ${badgeClass}">${jobStatus}</span></td>
-              <td class="py-3 px-4 text-xs font-bold ${findingsCount > 0 ? 'text-amber-400' : 'text-emerald-400'}">${findingsCount}</td>
+              <td class="py-3 px-4">
+                <div class="flex flex-wrap items-center gap-1">
+                  <span class="text-xs px-2 py-0.5 rounded-full ${badgeClass}">${jobStatus}</span>${driftPill}
+                </div>
+              </td>
+              <td class="py-3 px-4 text-xs font-bold whitespace-nowrap">${findingsCellHtml}</td>
               <td class="py-3 px-4 text-xs font-mono">${cost}</td>
               <td class="py-3 px-4 text-xs text-slate-400">${timeStr}</td>
               <td class="py-3 px-4 text-right">
-                <button onclick="viewReport('${jobId}')" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs font-medium text-indigo-300 transition">
+                <button
+                  data-job-id="${jobId}"
+                  onclick="viewReport(this.dataset.jobId)"
+                  class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs font-medium text-indigo-300 transition">
                   Bekijk
                 </button>
               </td>
@@ -200,53 +465,138 @@
       }
     }
 
-    async function approveJob(jobId) {
-      const res = await fetchJSON(`./api/approve/${jobId}`, { method: "POST" });
-      if (res && res.status === "approved") {
-        refreshData();
-      } else {
-        alert("Goedkeuren mislukt: " + (res?.message || "onbekende fout"));
+    async function approveJob(jobId, manifestHash) {
+      try {
+        const fetchOpts = { method: "POST" };
+        if (manifestHash) {
+          fetchOpts.headers = { "Content-Type": "application/json" };
+          fetchOpts.body = JSON.stringify({ manifest_hash: manifestHash });
+        }
+        const res = await fetch(`./api/approve/${encodeURIComponent(jobId)}`, fetchOpts);
+        let data = null;
+        try {
+          data = await res.json();
+        } catch (_parseErr) {
+          data = null;
+        }
+        if (res.ok && data && data.status === "approved") {
+          refreshData();
+        } else {
+          const reason = data?.detail || data?.message || `HTTP ${res.status}`;
+          alert("Goedkeuren mislukt: " + reason);
+          refreshData();
+        }
+      } catch (err) {
+        console.error("Approve error:", err);
+        alert("Goedkeuren mislukt: netwerkfout");
       }
     }
 
     async function rejectJob(jobId) {
-      const res = await fetchJSON(`./api/reject/${jobId}`, { method: "POST" });
+      const res = await fetchJSON(`./api/reject/${encodeURIComponent(jobId)}`, { method: "POST" });
       if (res && res.status === "rejected") {
         refreshData();
       }
     }
 
     async function viewReport(jobId) {
-      const job = await fetchJSON(`./api/jobs/${jobId}`);
+      const job = await fetchJSON(`./api/jobs/${encodeURIComponent(jobId)}`);
       if (!job) return;
 
-      document.getElementById("modal-title").textContent = `Audit Rapport: ${job.job_id} (${job.status})`;
+      const rawJobId = String(job.job_id || jobId);
+      document.getElementById("modal-title").textContent = `Audit Rapport: ${rawJobId} (${job.status})`;
       const content = document.getElementById("modal-content");
 
-      let html = "";
-      if (job.markdown_report) {
-        html += `<pre class="whitespace-pre-wrap text-slate-300 bg-slate-950 p-4 rounded-xl border border-slate-800">${escapeHtml(job.markdown_report)}</pre>`;
-      } else if (job.findings && job.findings.length > 0) {
-        html += `<div class="space-y-4">` + job.findings.map(f => `
-          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-bold text-amber-400">${escapeHtml(f.cwe || 'CWE')} - ${escapeHtml(f.title || 'Vulnerability')}</span>
-              <span class="text-xs px-2 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800">${escapeHtml(f.severity || 'HIGH')}</span>
-            </div>
-            <p class="text-xs text-slate-400">${escapeHtml(f.rationale || f.message || '')}</p>
-            <div class="text-xs text-slate-500 font-mono">Locatie: ${escapeHtml(f.file || 'system')}:${escapeHtml(f.start_line || 0)}</div>
-            ${f.suggested_patch ? `
-              <div class="mt-2 text-xs font-mono bg-slate-950 p-2.5 rounded border border-slate-800 text-emerald-400 overflow-x-auto">
-                <pre>${escapeHtml(f.suggested_patch)}</pre>
-              </div>
-            ` : ''}
+      const findingsRaw = parseJsonField(job.findings, []);
+      const findings = Array.isArray(findingsRaw) ? findingsRaw : [];
+      const activeFindings = findings.filter(f => ((f && f.verification) || "statically_confirmed") !== "dismissed_fp");
+      const dismissedFindings = findings.filter(f => f && f.verification === "dismissed_fp");
+      const isDrift = job.status === "snapshot_drift" || job.current_stage === "snapshot_drift";
+      const sarifUrl = "./api/jobs/" + encodeURIComponent(rawJobId) + "/sarif";
+
+      const parts = [];
+
+      // Action & metadata bar with SARIF 2.1.0 download link
+      const driftBadge = isDrift
+        ? `<span class="text-xs px-2 py-0.5 rounded-full badge-snapshot-drift">snapshot_drift</span>`
+        : "";
+      const countSummary = dismissedFindings.length > 0
+        ? `${escapeHtml(activeFindings.length)} actief · ${escapeHtml(dismissedFindings.length)} FP gedismissed`
+        : `${escapeHtml(activeFindings.length)} actief`;
+
+      const sarifActionHtml = job.status === "completed"
+        ? `
+          <a
+            href="${escapeHtml(sarifUrl)}"
+            download="${escapeHtml(rawJobId)}.sarif.json"
+            class="px-3 py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-xs font-semibold text-white border border-indigo-400/40 transition inline-flex items-center gap-1.5 shrink-0">
+            ⬇️ SARIF 2.1.0
+          </a>`
+        : `<span class="text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-400 border border-slate-700">SARIF beschikbaar na afronding</span>`;
+
+      parts.push(`
+        <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-900/90 border border-slate-800">
+          <div class="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+            <span class="font-semibold text-white">${countSummary}</span>
+            ${driftBadge}
+            ${job.manifest_hash ? `<span class="text-slate-400">Manifest: <code class="text-amber-300">${escapeHtml(job.manifest_hash)}</code></span>` : ""}
           </div>
-        `).join("") + `</div>`;
-      } else {
-        html = `<p class="text-slate-400 italic">Geen kwetsbaarheden gevonden. De code is schoon.</p>`;
+          ${sarifActionHtml}
+        </div>
+      `);
+
+      if (job.error_message) {
+        const errBorder = isDrift ? "border-fuchsia-500/50 bg-fuchsia-950/30 text-fuchsia-200" : "border-rose-500/50 bg-rose-950/30 text-rose-200";
+        parts.push(`
+          <div class="p-3.5 rounded-xl border ${errBorder} text-xs">
+            <strong>Foutmelding:</strong> ${escapeHtml(job.error_message)}
+          </div>
+        `);
       }
 
-      content.innerHTML = html;
+      if (findings.length > 0) {
+        if (activeFindings.length > 0) {
+          parts.push(`<div class="space-y-3">` + activeFindings.map(f => renderFindingCard(f, false)).join("") + `</div>`);
+        } else {
+          parts.push(`<p class="text-xs text-emerald-400 italic">Geen actieve kwetsbaarheden overgebleven na triage.</p>`);
+        }
+
+        if (dismissedFindings.length > 0) {
+          parts.push(`
+            <details class="rounded-xl bg-slate-900/70 border border-slate-800 p-4">
+              <summary class="cursor-pointer text-xs font-semibold text-slate-300 hover:text-white select-none flex items-center justify-between gap-2">
+                <span>Gedismissede False Positives (${escapeHtml(dismissedFindings.length)})</span>
+                <span class="badge-dismissed-fp text-[11px] px-2 py-0.5 rounded-full">dismissed_fp</span>
+              </summary>
+              <div class="mt-3 space-y-3">
+                ${dismissedFindings.map(f => renderFindingCard(f, true)).join("")}
+              </div>
+            </details>
+          `);
+        }
+
+        if (job.markdown_report) {
+          parts.push(`
+            <details class="rounded-xl bg-slate-950/80 border border-slate-800 p-4">
+              <summary class="cursor-pointer text-xs font-semibold text-slate-400 hover:text-slate-200 select-none">
+                Volledig Markdown Rapport
+              </summary>
+              <pre class="mt-3 whitespace-pre-wrap text-xs text-slate-300 bg-slate-950 p-3 rounded-lg border border-slate-800">${escapeHtml(job.markdown_report)}</pre>
+            </details>
+          `);
+        }
+      } else if (job.markdown_report) {
+        parts.push(`<pre class="whitespace-pre-wrap text-slate-300 bg-slate-950 p-4 rounded-xl border border-slate-800">${escapeHtml(job.markdown_report)}</pre>`);
+      } else if (!job.error_message) {
+        const statusStr = String(job.status || "").toLowerCase();
+        if (statusStr === "completed") {
+          parts.push(`<p class="text-slate-400 italic">Geen kwetsbaarheden gevonden. De code is schoon.</p>`);
+        } else {
+          parts.push(`<p class="text-amber-300 italic">Audit status: ${escapeHtml(job.status || "onbekend")} — niet afgerond.</p>`);
+        }
+      }
+
+      content.innerHTML = parts.join("");
       document.getElementById("report-modal").classList.remove("hidden");
     }
 

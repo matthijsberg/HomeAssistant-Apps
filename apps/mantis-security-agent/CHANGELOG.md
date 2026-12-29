@@ -2,6 +2,30 @@
 
 All notable changes to the Mantis Security Agent are documented in this file.
 
+## [1.2.0] - 2026-12-29
+
+## What’s changed
+
+## 🚀 New features
+
+- 🚀 Added Python stdlib AST & non-Python block 1-hop context slicer (`harness/slicer.py`) feeding caller/callee/decorator context into campaign triage, patch synthesis, and `mantis_review_diff(repo_path=...)`
+- 🚀 Added hybrid threat-model & false-positive rule engine (`harness/threat_model.py`) supporting repo-local `THREAT_MODEL.md` / `.mantis-fp-rules.{yaml,txt}`, OKF cache, and surface-grounded bootstrapping
+- 🚀 Added deterministic root-cause deduplication and batched adversarial skeptic verification + precondition-based severity calibration (`harness/triage.py`)
+- 🚀 Added Trivy `v0.77.0` (`vuln,misconfig`) scanner (`scanners/trivy_runner.py`) with offline `/data/cache/trivy` DB caching and fail-open fallback
+- 🚀 Added SARIF 2.1.0 export (`harness/sarif.py`), `mantis_get_sarif` MCP tool, and `GET /api/jobs/{job_id}/sarif` endpoint (with `include_dismissed` suppression support)
+- 🚀 Upgraded Ingress Web UI (`ui/index.html`) with `manifest_hash` / `snapshot_ids` cards, verification & precondition badges, collapsed dismissed false positives, and one-click SARIF download
+
+## 🛡️ Security
+
+- 🛡️ Added TOCTOU `snapshot_drift` verification before campaign execution and optional `manifest_hash` binding on `POST /api/approve/{job_id}`
+- 🛡️ Enforced `_NoAnchorLoader` YAML parsing and secret redaction across sliced code, threat models, and triage prompts
+- 🛡️ Raised LLM completion token headroom (`max_tokens=8192`) in `harness/stages.py` to prevent reasoning-token truncation on structured JSON responses
+
+## 🧰 Maintenance
+
+- 🧰 Added `PRD.md` v1.2.0 architecture specification and expanded test coverage to 151 tests across all new and hardened modules
+- 🛡️ Verified clean security diff review via Mantis Security Agent [Job: `rev_5640671be5`, Verdict: CLEAN]
+
 ## [1.1.11] - 2026-12-23
 
 ## What’s changed

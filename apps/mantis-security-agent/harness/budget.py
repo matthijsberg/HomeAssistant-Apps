@@ -19,6 +19,8 @@ def check_and_update_budget(
 ) -> Tuple[bool, str]:
     """
     Checks per-job and per-day token and cost caps.
+    Expects cumulative tokens_in, tokens_out, and cost_eur accrued so far for the current in-flight job
+    (because in-flight job usage is persisted to jobs.db only upon completion).
     Raises BudgetExceededError if limit is breached.
     """
     max_tokens_job = budget_limits.get("max_tokens_per_job", 2_000_000)

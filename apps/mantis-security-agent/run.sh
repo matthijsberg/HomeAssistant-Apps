@@ -8,7 +8,8 @@ echo "=========================================================="
 echo " Starting Mantis Security Agent (Home Assistant Add-on)   "
 echo "=========================================================="
 
-mkdir -p /data/cache /data/reports /data/workspaces
+mkdir -p /data/cache /data/cache/trivy /data/cache/threat_models /data/reports /data/workspaces
+export TRIVY_CACHE_DIR="${TRIVY_CACHE_DIR:-/data/cache/trivy}"
 
 OPTIONS_FILE="/data/options.json"
 TOKEN_FILE="/data/bearer_token.txt"

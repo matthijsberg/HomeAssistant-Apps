@@ -1,6 +1,6 @@
 name: "Mantis Security Agent"
 description: "Sandboxed AI code & configuration security auditing service with MCP interface"
-version: "1.1.11"
+version: "1.2.0"
 slug: "mantis_security_agent"
 init: false
 arch:
@@ -58,6 +58,10 @@ options:
     - "/addon_configs"
     - "/share/projects"
   auto_approve_scheduled_paths: []
+  scanners:
+    trivy_enabled: true
+    trivy_offline: false
+    patch_cap: 10
   langfuse:
     base_url: ""
     public_key: ""
@@ -95,6 +99,10 @@ schema:
     - "str"
   auto_approve_scheduled_paths:
     - "str"
+  scanners:
+    trivy_enabled: "bool?"
+    trivy_offline: "bool?"
+    patch_cap: "int?"
   langfuse:
     base_url: "str?"
     public_key: "str?"

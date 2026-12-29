@@ -21,42 +21,20 @@ Host Filesystem (HAOS)             Mantis Container Boundary
 └───────────────────────────┘     └────────────────────────────────────┘
                                   Private Write-Isolated Paths:
                                   - /data/jobs.db (SQLite state queue)
-                                  - /data/cache/ (AST & threat model cache)
+                                  - /data/cache/ (OKF, Trivy DB, & threat model cache)
                                   - /data/workspaces/ (Ephemeral scratch)
 ```
 
 ---
 
-## 2. Ingress Egress Approval Flow
+## 2. v1.2.0 Campaign Pipeline & Egress Approval Flow
 
-```
-┌──────────────┐          ┌───────────────────────┐          ┌───────────────────┐
-│ Hermes Agent │          │ Mantis Security Agent │          │ Human Operator    │
-└──────┬───────┘          └──────────┬────────────┘          └─────────┬─────────┘
-       │                             │                                 │
-       │ mantis_start_audit(...)     │                                 │
-       │────────────────────────────▶│                                 │
-       │                             │ [1] Deterministic Pre-Pass      │
-       │                             │ [2] Redact secrets              │
-       │                             │ [3] Build Egress Manifest       │
-       │                             │ [4] Status: waiting_confirmation│
-       │                             │                                 │
-       │ Return approval URL+warning │                                 │
-       │◀────────────────────────────│                                 │
-       │                             │                                 │
-       │ Relay warning to Telegram   │                                 │
-       │──────────────────────────────────────────────────────────────▶│
-       │                             │                                 │
-       │                             │ Click Ingress Approval Link     │
-       │                             │ (Authenticated via HA Login)    │
-       │                             │◀────────────────────────────────│
-       │                             │                                 │
-       │                             │ [5] First Cloud LLM Call        │
-       │                             │ [6] Critique & Patch Check      │
-       │                             │ [7] Status: completed           │
-       │                             │                                 │
-       │ mantis_get_report(job_id)   │                                 │
-       │────────────────────────────▶│                                 │
-       │ Return findings + diffs     │                                 │
-       │◀────────────────────────────│                                 │
+```text
+1. mantis_start_audit -> validate_target_path -> compute_snapshot_id -> egress_manifest (manifest_hash)
+2. Ingress UI / API approval binds manifest_hash -> execute_campaign_job verifies snapshot_ids (TOCTOU lock)
+3. Deterministic Pre-Pass: Semgrep + Gitleaks + ShellCheck + Hadolint + Trivy + Deployment Surface Extractor
+4. Threat Model & FP Rules: repo-local THREAT_MODEL.md/.mantis-fp-rules.yaml -> cache -> OKF -> LLM bootstrap
+5. Deduplication & 1-Hop AST Slicing (harness/slicer.py) -> Batched Adversarial Verification & Precondition Rubric
+6. Patch Synthesis (verified CRITICAL/HIGH/ERROR up to patch_cap) + git apply --check + Executive Deep Review
+7. Calibrated Report + SARIF 2.1.0 (/api/jobs/<id>/sarif & mantis_get_sarif) + OKF v0.2 Indexing
 ```

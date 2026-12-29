@@ -18,6 +18,11 @@ def test_deny_globs():
     assert is_path_denied("main.py", "/addons/open-hems/main.py") is False
 
 
+def test_is_path_denied_strips_mantis_workspace_prefix():
+    assert is_path_denied("server.py", "/tmp/data/workspaces/snap_abc_0/server.py") is False
+    assert is_path_denied("data/options.json", "/tmp/data/workspaces/snap_abc_0/data/options.json") is True
+
+
 def test_secret_redaction():
     dummy_gh = "ghp_" + "1" * 36
     dummy_jwt = "eyJhbGciOi" + "J" * 20 + "." + "e30" + "." + "t-ID"
@@ -68,3 +73,46 @@ def test_surface_extractor():
         assert manifest["addon_config"]["host_network"] is True
         assert len(manifest["code_surface"]["routes"]) == 1
         assert len(manifest["cross_artifact_risks"]) >= 1
+
+
+def test_dispatch_llm_ollama_payload_and_timeout(monkeypatch):
+    from unittest.mock import MagicMock
+    from harness.stages import _dispatch_llm
+
+    captured = {}
+
+    class DummyClient:
+        def __init__(self, timeout=None):
+            captured["timeout"] = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json=None):
+            captured["url"] = url
+            captured["json"] = json
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            resp.json.return_value = {
+                "response": "Clean review",
+                "prompt_eval_count": 42,
+                "eval_count": 12,
+            }
+            return resp
+
+    monkeypatch.setattr("harness.stages.httpx.Client", DummyClient)
+    res = _dispatch_llm(
+        "Check code",
+        "System",
+        {"provider": "ollama", "model": "qwen4:latest", "base_url": "http://local-ollama-vulkan:11434"},
+        timeout=30,
+        max_tokens=2048,
+    )
+    assert res == {"text": "Clean review", "tokens_in": 42, "tokens_out": 12}
+    assert captured["url"] == "http://local-ollama-vulkan:11434/api/generate"
+    assert captured["timeout"] == 240
+    assert captured["json"]["think"] is False
+    assert captured["json"]["options"] == {"temperature": 0.1, "num_predict": 2048}
