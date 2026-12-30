@@ -1,8 +1,8 @@
 # AGENTS.md — UniFi OS Server HA App (`unifi_os_server`)
 
 ## 1. Current State & Execution Gate
-- **ACTIVE TARGET:** UniFi OS Server **6.0.21** Early Access (EA) target enabled and actively staging.
-- The manifest `config.yaml` is active (`version: "6.0.21-0"`).
+- **ACTIVE TARGET:** UniFi OS Server **6.0.27** Early Access (EA) target enabled and actively staging.
+- The manifest `config.yaml` is active (`version: "6.0.27-0"`).
 - Base build image: `ghcr.io/home-assistant/{arch}-base-debian:trixie`.
 
 ## 2. Quality Gates & Test Commands

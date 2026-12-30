@@ -1,5 +1,30 @@
 # Changelog
 
+## [6.0.27-0] - 2026-12-30 (Early Access Target)
+
+## What’s changed
+
+## ⬆️ Dependency updates
+
+- ⬆️ Upgraded target **UniFi OS Server** installer from `6.0.24` to `6.0.27` (`amd64` & `arm64`, SHA-256 verified), bundling **Identity Sync Service `1.8.10`** and Debian Trixie security packages (`dbus 1.16.6-0+deb13u1`, `glibc 2.41-12+deb13u6`, `openssl 3.5.10-1~deb13u1`, `zstd 1.5.7+dfsg-1+deb13u1`, `shadow 1:4.17.5-0+deb13u1`, `sudo 1.9.16p2-3+deb13u9`)
+- ⬆️ Upgraded bundled **UniFi Network Application** from `11.1.61-38169-1` to `11.1.69-38193-1` (`amd64` & `arm64`, SHA-256 verified) while preserving **UniFi InnerSpace `1.4.3`** and **Eclipse Temurin 25 JRE `25.0.5.1.0+2-0`**
+- ⬆️ Upgraded bundled **UniFi Matter Controller** from `1.0.3` to `1.0.4` (`amd64` & `arm64`, SHA-256 verified)
+
+## 🐛 Bug fixes
+
+- 🐛 Enabled static `unifi-init.service` in `rootfs/run.sh` (`multi-user.target.wants/`) as required by UniFi Network `11.1.65+` privileged setup split
+- 🐛 Extended `scripts/patch_systemctl.py` (`systemctl3.py`) to support non-root `--system` status reads in `/run`, `systemctl show --value`, and `Type=notify` `ActiveState=active` updates on `READY=1`
+- 🐛 Enforced IPv4 (`--ipv4 --retry 3`) and `Acquire::ForceIPv4=true` during `Dockerfile` build downloads and `apt-get` security upgrades
+
+## 🛡️ Security
+
+- 🛡️ Remediated **Ubiquiti Security Advisory Bulletin 075** (`CVE-2026-162355`, `CVE-2026-162356`, `CVE-2026-162357`, `CVE-2026-162358`, `CVE-2026-162359`, `CVE-2026-162360`, `CVE-2026-162361`, `CVE-2026-162363`, `CVE-2026-162364`) via **UniFi OS Server `6.0.27`**
+
+## 🧰 Maintenance
+
+- 🧰 Removed expired `11.0.99` `ace.jar` vendor entries from `.trivyignore.yaml` and updated `tools/maintenance/` to surface subcomponent FUS updates and Adoptium Temurin 25 JRE updates in weekly reports
+- 🛡️ Verified clean security diff review via Mantis Security Agent (`gemini-4-argon`) [Job: `rev_bb032c18d0`, Verdict: CLEAN]
+
 ## [6.0.24-0] - 2026-12-13 (Early Access Target)
 
 ## What’s changed

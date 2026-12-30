@@ -63,3 +63,9 @@
   - Diff Snapshot: `diff:2bf9981239a5`
   - Reviewer: Mantis Security Agent
   - Verdict: **CLEAN** (0 CWE findings, 0 secrets).
+
+- **2026-12-30T13:25:00Z** — `rev_bb032c18d0`
+  - Target: `apps/unifi-os-server/`, `tools/maintenance/`, `.trivyignore.yaml` (v6.0.27-0: UniFi OS Server `6.0.27` for SAB-075 remediation + UniFi Network `11.1.69-38193-1` + Matter Controller `1.0.4` + `unifi-init.service` & `systemctl3.py` `--value`/non-root/`notify` patches)
+  - Diff Snapshot: `diff:f4fa00aec0ae`
+  - Reviewer: Mantis Security Agent (`gemini-4-argon`)
+  - Verdict: **CLEAN** (0 CWE findings, 0 secrets; live HAOS build + `uos-diagnostics` active + `/api/system` HTTP 200 verified).

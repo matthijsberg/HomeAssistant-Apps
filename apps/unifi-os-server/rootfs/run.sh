@@ -121,10 +121,13 @@ if [ -f /usr/lib/systemd/system/unifi-core.service ]; then
     sed -i 's/^User=unifi-core$/User=root/' /usr/lib/systemd/system/unifi-core.service 2>/dev/null || true
 fi
 
-# Enable static unifi-mongodb.service so systemctl3.py starts MongoDB alongside multi-user.target
+# Enable static unifi-mongodb.service and unifi-init.service so systemctl3.py starts them alongside multi-user.target
 mkdir -p /etc/systemd/system/multi-user.target.wants
 if [ -f /usr/lib/systemd/system/unifi-mongodb.service ]; then
     ln -snf /usr/lib/systemd/system/unifi-mongodb.service /etc/systemd/system/multi-user.target.wants/unifi-mongodb.service
+fi
+if [ -f /usr/lib/systemd/system/unifi-init.service ]; then
+    ln -snf /usr/lib/systemd/system/unifi-init.service /etc/systemd/system/multi-user.target.wants/unifi-init.service
 fi
 if [ -f /lib/systemd/system/unifi-matter-controller.service ]; then
     ln -snf /lib/systemd/system/unifi-matter-controller.service /etc/systemd/system/multi-user.target.wants/unifi-matter-controller.service
@@ -232,7 +235,7 @@ else
     export FIRMWARE_PLATFORM="linux-arm64"
 fi
 
-export APP_VERSION="6.0.24"
+export APP_VERSION="6.0.27"
 export APP_MODEL="UOSSERVER"
 export PRODUCT_NAME="UniFi OS Server"
 

@@ -26,6 +26,18 @@ class UpstreamCheckResult:
     release_security_mentions: List[str] = field(default_factory=list)
     docker_components: List[Dict[str, str]] = field(default_factory=list)
     unpinned_tags: List[str] = field(default_factory=list)
+    component_updates: List[str] = field(default_factory=list)
+
+def _http_get_text(url: str, timeout: int = 10) -> Optional[str]:
+    headers = {"User-Agent": "HomeAssistant-Apps-Maintenance-Agent/1.0"}
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                return resp.read().decode("utf-8", errors="ignore")
+    except Exception:
+        return None
+    return None
 
 def _http_get_json(url: str, timeout: int = 10) -> Any:
     headers = {
@@ -274,6 +286,36 @@ def check_ubiquiti_fus_product(
     return (ver or None), dl_url
 
 
+def _parse_temurin_tuple(ver: str) -> Tuple[int, ...]:
+    nums = re.findall(r"\d+", ver or "")
+    return tuple(int(n) for n in nums) if nums else (0,)
+
+
+def check_adoptium_temurin_deb(temurin_url: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Checks Adoptium Debian pool for newer temurin-<major>-jre packages matching TEMURIN_URL_AMD64."""
+    m = re.match(
+        r"^(https://packages\.adoptium\.net/artifactory/deb/pool/main/t/temurin-(\d+)/)temurin-\2-jre_([^_]+)_amd64\.deb$",
+        temurin_url.strip(),
+    )
+    if not m:
+        return None, None, None
+    pool_url, major, current_ver = m.group(1), m.group(2), m.group(3)
+    html = _http_get_text(pool_url)
+    if not html:
+        return current_ver, None, None
+    versions = sorted(
+        set(re.findall(rf"temurin-{major}-jre_([^\"<>_]+)_amd64\.deb", html)),
+        key=_parse_temurin_tuple,
+        reverse=True,
+    )
+    if not versions:
+        return current_ver, None, None
+    latest_ver = versions[0]
+    if _parse_temurin_tuple(latest_ver) > _parse_temurin_tuple(current_ver):
+        return current_ver, latest_ver, f"{pool_url}temurin-{major}-jre_{latest_ver}_amd64.deb"
+    return current_ver, current_ver, None
+
+
 def check_app_upstream(config: AppMaintenanceConfig) -> UpstreamCheckResult:
     result = UpstreamCheckResult(
         app_name=config.app_name,
@@ -313,13 +355,14 @@ def check_app_upstream(config: AppMaintenanceConfig) -> UpstreamCheckResult:
     if unpinned:
         result.details.append(f"Unpinned container tags: {', '.join(unpinned)}")
 
-    # 3b. Ubiquiti Firmware Update Service (FUS) component checks
+    # 3b. Ubiquiti Firmware Update Service (FUS) & Adoptium component checks
+    build_args = {
+        c["name"]: c["version"]
+        for c in components
+        if c.get("source") == "build.yaml arg"
+    }
+    updated_components: List[str] = []
     if config.upstream.ubiquiti_products:
-        build_args = {
-            c["name"]: c["version"]
-            for c in components
-            if c.get("source") == "build.yaml arg"
-        }
         rank_map = {"none": 0, "patch": 1, "minor": 2, "major": 3}
         best_rank = 0
         for item in config.upstream.ubiquiti_products:
@@ -344,11 +387,27 @@ def check_app_upstream(config: AppMaintenanceConfig) -> UpstreamCheckResult:
                 if prod == "unifi-os-server":
                     latest_ver = u_ver
                     notes_url = u_url
-                elif not latest_ver:
-                    result.latest_version = f"{config.current_version} ({label} {u_ver})"
+                else:
+                    updated_components.append(f"{label} {cur} -> {u_ver}")
+                    if not notes_url and u_url:
+                        notes_url = u_url
                 result.details.append(f"Ubiquiti FUS ({label}): update {cur} -> {u_ver} ({u_type})")
             else:
                 result.details.append(f"Ubiquiti FUS ({label}): {cur or u_ver} (latest {chan}: {u_ver})")
+
+    temurin_url = build_args.get("TEMURIN_URL_AMD64", "")
+    if temurin_url:
+        t_cur, t_lat, _ = check_adoptium_temurin_deb(temurin_url)
+        if t_cur and t_lat and _parse_temurin_tuple(t_lat) > _parse_temurin_tuple(t_cur):
+            result.update_available = True
+            if result.update_type == "none":
+                result.update_type = "patch"
+            updated_components.append(f"Temurin JRE {t_cur} -> {t_lat}")
+            result.details.append(f"Adoptium Temurin JRE: update {t_cur} -> {t_lat} (patch)")
+        elif t_cur and t_lat:
+            result.details.append(f"Adoptium Temurin JRE: {t_cur} (latest: {t_lat})")
+
+    result.component_updates = updated_components
 
     if latest_ver:
         result.latest_version = latest_ver
@@ -359,7 +418,14 @@ def check_app_upstream(config: AppMaintenanceConfig) -> UpstreamCheckResult:
             result.update_type = update_type
             result.details.append(f"Update available: {config.current_version} -> {latest_ver} ({update_type})")
         else:
-            result.details.append(f"Version is up to date ({config.current_version})")
+            if updated_components:
+                result.latest_version = f"{config.current_version} (+ {', '.join(updated_components)})"
+            else:
+                result.details.append(f"Version is up to date ({config.current_version})")
+    elif updated_components:
+        result.latest_version = f"{config.current_version} (+ {', '.join(updated_components)})"
+        if notes_url:
+            result.release_notes_url = notes_url
     elif not result.update_available:
         result.details.append("No newer upstream release detected.")
 

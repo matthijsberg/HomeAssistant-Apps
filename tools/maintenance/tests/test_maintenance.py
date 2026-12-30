@@ -267,6 +267,57 @@ class TestMaintenanceSecurityAndUpstream(unittest.TestCase):
             self.assertIn("UniFi Network", " ".join(res.details))
             self.assertNotIn("5.1.42 ->", " ".join(res.details))
 
+    def test_ubiquiti_subcomponent_and_temurin_updates_when_os_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "config.yaml").write_text("name: UOS\nversion: '6.0.27-0'\nslug: unifi_os_server\n", encoding="utf-8")
+            (app_dir / "build.yaml").write_text(
+                "args:\n"
+                "  UOS_SERVER_VERSION: '6.0.27'\n"
+                "  UNIFI_NETWORK_TARGET: '11.1.61-38169-1'\n"
+                "  UNIFI_MATTER_VERSION: '1.0.3'\n"
+                "  TEMURIN_URL_AMD64: 'https://packages.adoptium.net/artifactory/deb/pool/main/t/temurin-25/temurin-25-jre_25.0.5.1.0+2-0_amd64.deb'\n",
+                encoding="utf-8",
+            )
+            (app_dir / "maintenance.yaml").write_text(
+                "upstream:\n"
+                "  ubiquiti_products:\n"
+                "    - product: unifi-os-server\n"
+                "      label: UniFi OS Server\n"
+                "      platform: linux-x64\n"
+                "      build_arg: UOS_SERVER_VERSION\n"
+                "    - product: unifi\n"
+                "      label: UniFi Network\n"
+                "      platform: uos-deb13-amd64\n"
+                "      build_arg: UNIFI_NETWORK_TARGET\n"
+                "    - product: unifi-matter-controller\n"
+                "      label: UniFi Matter Controller\n"
+                "      platform: uos-deb13-amd64\n"
+                "      build_arg: UNIFI_MATTER_VERSION\n",
+                encoding="utf-8",
+            )
+            cfg = load_app_maintenance_config(app_dir)
+
+            def fake_fus(url, timeout=10):
+                if "unifi-os-server" in url:
+                    return {"_embedded": {"firmware": [{"version": "v6.0.27", "_links": {"data": {"href": "https://example.com/uos"}}}]}}
+                if "product~~unifi-matter-controller" in url:
+                    return {"_embedded": {"firmware": [{"version": "v1.0.4", "_links": {"data": {"href": "https://example.com/matter.deb"}}}]}}
+                if "product~~unifi" in url:
+                    return {"_embedded": {"firmware": [{"version": "v11.1.65-38186-1", "_links": {"data": {"href": "https://example.com/net.deb"}}}]}}
+                return None
+
+            fake_pool = '<a href="temurin-25-jre_25.0.5.1.0+2-0_amd64.deb"></a><a href="temurin-25-jre_25.0.6.0.0+1-0_amd64.deb"></a>'
+            with patch("tools.maintenance.checkers.upstream._http_get_json", side_effect=fake_fus), \
+                 patch("tools.maintenance.checkers.upstream._http_get_text", return_value=fake_pool):
+                res = check_app_upstream(cfg)
+            self.assertTrue(res.update_available)
+            self.assertEqual(res.update_type, "patch")
+            self.assertEqual(len(res.component_updates), 3)
+            self.assertIn("UniFi Network 11.1.61-38169-1 -> 11.1.65-38186-1", res.component_updates)
+            self.assertIn("UniFi Matter Controller 1.0.3 -> 1.0.4", res.component_updates)
+            self.assertIn("Temurin JRE 25.0.5.1.0+2-0 -> 25.0.6.0.0+1-0", res.component_updates)
+
     def test_dependabot_and_code_scanning_integration(self):
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = Path(tmp) / "apps" / "mantis-security-agent"

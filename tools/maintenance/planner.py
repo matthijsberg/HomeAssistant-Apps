@@ -54,6 +54,8 @@ def evaluate_app_maintenance(app_dir: Path) -> AppMaintenanceProposal:
             if urgency not in ("HIGH", "MEDIUM"):
                 urgency = "LOW"
             summary_parts.append(f"Upstream: Patch update available ({config.current_version} -> {target_version})")
+        if up_res.component_updates:
+            summary_parts.append(f"Components: {', '.join(up_res.component_updates)}")
         if up_res.release_security_mentions:
             if urgency == "LOW":
                 urgency = "MEDIUM"
